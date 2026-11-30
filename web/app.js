@@ -2049,9 +2049,238 @@
     }
   }
 
+  // ---- 账户追踪（高级模式）----
+  // 录入「建仓日期 + 总投入 + 初始杠杆端占比」后，用同一笔钱、同一个起点把四条
+  // 策略各跑一遍到最新交易日：动态激进 / 动态稳健 / 纯持基准端 / 纯持杠杆端。
+  // 账户清单存仓库 web/accounts.json（跨设备可见），密码只存哈希，不是安全边界。
+  const ACCT_PATH = "accounts.json";
+  const ACCT_LS_LAST = "smh_acct_last";
+  let _acctList = [];
+  let _acctSha = "";      // 写回时用于乐观锁
+  let _acctOpened = null; // 当前已解锁的账户
+
+  function acctEsc(s) {
+    return String(s === undefined || s === null ? "" : s).replace(/[&<>"']/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function acctMsg(key, vars, cls) {
+    const el = $("acctMsg");
+    if (!el) return;
+    el.textContent = key ? T(key, vars || {}) : "";
+    el.className = "pp-msg" + (cls ? " " + cls : "");
+  }
+  function acctFillSel() {
+    const sel = $("acctSel");
+    if (!sel) return;
+    const last = lsGet(ACCT_LS_LAST) || "";
+    sel.innerHTML = _acctList.map((a) =>
+      `<option value="${acctEsc(a.id)}">${acctEsc(a.name)}</option>`).join("");
+    if (last && _acctList.some((a) => a.id === last)) sel.value = last;
+    const sub = $("acctSub");
+    if (sub) sub.textContent = T("acct.sub.count", { n: _acctList.length });
+  }
+  // 读清单优先走静态文件（Pages 上无需令牌），带时间戳绕开缓存
+  function acctLoad(quiet) {
+    if (!quiet) acctMsg("acct.msg.loading");
+    return fetch(ACCT_PATH + "?t=" + Date.now(), { cache: "no-store" })
+      .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then((j) => {
+        _acctList = (j && j.accounts) || [];
+        acctFillSel();
+        if (!quiet) acctMsg(_acctList.length ? "" : "acct.msg.empty");
+      })
+      .catch((e) => {
+        _acctList = [];
+        acctFillSel();
+        acctMsg("acct.msg.loadFail", { e: e.message }, "err");
+      });
+  }
+
+  // 四条策略各跑一遍：起点=建仓日，终点=最新交易日，不加定投、不开时间兜底
+  function acctCompute(acc) {
+    const src = SOURCES[acc.src] || SOURCES.SMH;
+    const total = +acc.total || 0;
+    const levPct = Math.min(100, Math.max(0, +acc.lev || 0));
+    const capB = Math.round(total * levPct / 100);
+    const capA = total - capB;
+    const mk = (rec) => BT.runBacktest({
+      keyA: src.a, keyB: src.b, capA, capB,
+      drawdowns: rec.dd, rebounds: rec.rb,
+      startDate: acc.date, endDate: null, monthlyPct: 0,
+      holdDays: 0, holdRatio: HOLD_RATIO,
+    });
+    const recA = REC_BY_SOURCE[acc.src] || REC_BY_SOURCE.SMH;
+    const recS = REC_SAFE_BY_SOURCE[acc.src] || REC_SAFE_BY_SOURCE.SMH;
+    return { src, total, capA, capB, recA, recS, aggr: mk(recA), safe: mk(recS) };
+  }
+
+  function acctLevels(o) { return [15, 25, 35, 45, 50].map((lv) => o.dd[lv]).join("/"); }
+  function acctRbLevels(o) { return [50, 100, 200].map((lv) => o.rb[lv]).join("/"); }
+
+  function acctRender(acc) {
+    const out = $("acctOut");
+    if (!out) return;
+    let c;
+    try { c = acctCompute(acc); } catch (e) {
+      out.innerHTML = "";
+      acctMsg("acct.msg.calcFail", { e: e.message }, "err");
+      return;
+    }
+    const dates = c.aggr.equityDates;
+    const rows = [
+      { name: T("acct.s.aggr"), eq: c.aggr.equityStrategy },
+      { name: T("acct.s.safe"), eq: c.safe.equityStrategy },
+      { name: T("acct.s.hold", { k: c.src.na }), eq: c.aggr.equityHoldA },
+      { name: T("acct.s.hold", { k: c.src.nb }), eq: c.aggr.equityHoldB },
+    ].map((x) => {
+      const m = BT.calcMetrics(dates, x.eq);
+      const fin = m ? m.finalTotal : x.eq[x.eq.length - 1];
+      return {
+        name: x.name, fin,
+        profit: fin - c.total,
+        ret: c.total > 0 ? fin / c.total - 1 : 0,
+        mdd: m ? m.maxDD : 0,
+      };
+    });
+    const bestFin = rows.reduce((a, b) => Math.max(a, b.fin), -Infinity);
+    const best = rows.filter((r) => r.fin === bestFin)[0];
+
+    const head = T("acct.out.head", {
+      name: acctEsc(acc.name),
+      pair: c.src.na + " / " + c.src.nb,
+      date: acctEsc(acc.date),
+      total: fmtMoney(c.total),
+      lev: acc.lev,
+    });
+    const asof = T("acct.out.asof", { d: dates[dates.length - 1], n: dates.length });
+    const params = T("acct.out.params", {
+      d1: acctLevels(c.recA), r1: acctRbLevels(c.recA),
+      d2: acctLevels(c.recS), r2: acctRbLevels(c.recS),
+    });
+    const body = rows.map((r) => `
+      <tr${r === best ? ' class="best"' : ""}>
+        <td class="name">${r.name}</td>
+        <td>${fmtMoney(r.fin)}</td>
+        <td class="${r.profit >= 0 ? "pos" : "neg"}">${(r.profit >= 0 ? "+" : "") + fmtMoney(r.profit)}</td>
+        <td class="${r.ret >= 0 ? "pos" : "neg"}">${(r.ret >= 0 ? "+" : "") + fmtBigPct(r.ret)}</td>
+        <td class="neg">${fmtPct(r.mdd)}</td>
+      </tr>`).join("");
+    out.innerHTML = `<div class="acct-head">${head}<br/>${asof}<br/>${params}<br/>`
+      + T("acct.out.best", { name: best.name }) + `</div>
+      <table><thead><tr>
+        <th>${T("acct.th.strategy")}</th><th>${T("acct.th.value")}</th>
+        <th>${T("acct.th.profit")}</th><th>${T("acct.th.ret")}</th>
+        <th>${T("acct.th.maxdd")}</th>
+      </tr></thead><tbody>${body}</tbody></table>`;
+  }
+
+  function acctUnlock() {
+    const sel = $("acctSel");
+    const id = sel ? sel.value : "";
+    const acc = _acctList.filter((a) => a.id === id)[0];
+    if (!acc) { acctMsg("acct.msg.pickFirst", {}, "err"); return; }
+    const pw = ($("acctPw") && $("acctPw").value) || "";
+    if (!pw) { acctMsg("acct.msg.needPw", {}, "err"); return; }
+    if (hashPw(pw) !== acc.pw) { acctMsg("acct.msg.wrongPw", {}, "err"); return; }
+    _acctOpened = acc;
+    lsSet(ACCT_LS_LAST, acc.id);
+    if ($("acctPw")) $("acctPw").value = "";
+    acctMsg("acct.msg.unlocked", { name: acc.name }, "ok");
+    acctRender(acc);
+  }
+
+  function acctFormShow(show) {
+    const f = $("acctForm");
+    if (f) f.classList.toggle("show", !!show);
+    if (show && $("acctFName")) $("acctFName").focus();
+  }
+
+  // 新建账户：校验 -> 读当前仓库里的 accounts.json -> 追加 -> 写回（Contents API）
+  function acctCreate() {
+    const name = (($("acctFName") && $("acctFName").value) || "").trim();
+    const srcKey = ($("acctFSrc") && $("acctFSrc").value) || "SMH";
+    const date = ($("acctFDate") && $("acctFDate").value) || "";
+    const total = +($("acctFTotal") && $("acctFTotal").value) || 0;
+    const lev = +($("acctFLev") && $("acctFLev").value);
+    const pw = ($("acctFPw") && $("acctFPw").value) || "";
+    if (!name) { acctMsg("acct.msg.needName", {}, "err"); return; }
+    if (_acctList.some((a) => a.name === name)) { acctMsg("acct.msg.dupName", {}, "err"); return; }
+    if (!date) { acctMsg("acct.msg.needDate", {}, "err"); return; }
+    const src = SOURCES[srcKey] || SOURCES.SMH;
+    const common = BT.commonDates(src.a, src.b);
+    const lo = common[0], hi = common[common.length - 1];
+    if (!common.length || date < lo || date > hi) {
+      acctMsg("acct.msg.badDate", { s: lo || "—", e: hi || "—" }, "err"); return;
+    }
+    if (!(total > 0)) { acctMsg("acct.msg.badTotal", {}, "err"); return; }
+    if (!(lev >= 0 && lev <= 100)) { acctMsg("acct.msg.badLev", {}, "err"); return; }
+    if (pw.length < 4) { acctMsg("acct.msg.badPw", {}, "err"); return; }
+
+    const GH = window.GH;
+    if (!GH) { acctMsg("acct.msg.needToken", {}, "err"); return; }
+    const token = GH.token();
+    if (!token) { acctMsg("acct.msg.needToken", {}, "err"); return; }
+
+    const acc = {
+      id: "a" + Date.now().toString(36),
+      name, src: srcKey, date, total, lev,
+      pw: hashPw(pw), created: new Date().toISOString().slice(0, 10),
+    };
+    acctMsg("acct.msg.saving");
+    GH.readFile("web/" + ACCT_PATH, token).then((cur) => {
+      let list = [];
+      if (cur && cur.text) {
+        try { list = (JSON.parse(cur.text).accounts) || []; } catch (e) { list = []; }
+      }
+      _acctSha = cur ? cur.sha : "";
+      if (list.some((a) => a.name === name)) throw new Error("__dup__");
+      list.push(acc);
+      const text = JSON.stringify({ updated: new Date().toISOString(), accounts: list }, null, 2) + "\n";
+      return GH.writeFile("web/" + ACCT_PATH, token, text, "chore: add account " + name, _acctSha)
+        .then(() => {
+          _acctList = list;
+          acctFillSel();
+          if ($("acctSel")) $("acctSel").value = acc.id;
+          lsSet(ACCT_LS_LAST, acc.id);
+          ["acctFName", "acctFPw"].forEach((id) => { if ($(id)) $(id).value = ""; });
+          acctFormShow(false);
+          acctMsg("acct.msg.saved", { name: name }, "ok");
+          // 线上文件要等 Pages 重新发布，先用本地这份直接出结果
+          _acctOpened = acc;
+          acctRender(acc);
+        });
+    }).catch((e) => {
+      const m = e && e.message ? e.message : String(e);
+      if (m === "__dup__") { acctMsg("acct.msg.dupName", {}, "err"); return; }
+      if (/\b(403|404)\b/.test(m)) { acctMsg("acct.msg.noWrite", {}, "err"); return; }
+      acctMsg("acct.msg.saveFail", { e: m }, "err");
+    });
+  }
+
+  function bindAcct() {
+    const on = (id, fn) => { if ($(id)) $(id).addEventListener("click", fn); };
+    on("acctOpen", acctUnlock);
+    on("acctReload", () => { acctLoad(false); });
+    on("acctNewBtn", () => { acctMsg(""); acctFormShow(true); });
+    on("acctCancel", () => { acctMsg(""); acctFormShow(false); });
+    on("acctCreate", acctCreate);
+    if ($("acctPw")) {
+      $("acctPw").addEventListener("keydown", (e) => { if (e.key === "Enter") acctUnlock(); });
+    }
+    if ($("acctSel")) {
+      // 换账户即关掉上一个账户的结果，必须重新输密码
+      $("acctSel").addEventListener("change", () => {
+        _acctOpened = null;
+        if ($("acctOut")) $("acctOut").innerHTML = "";
+        acctMsg("");
+      });
+    }
+  }
+
   // ---- 事件绑定 ----
   function bind() {
     bindPro();
+    bindAcct();
     $("run").addEventListener("click", run);
     $("source").addEventListener("change", () => { fillRecommend(); updateRange(true); run(); });
     $("recommend").addEventListener("click", () => { fillRecommend(); run(); });
@@ -2115,6 +2344,8 @@
       updateBands();
       renderRecStyleNote();
       applyProUI();   // applyStatic 会把 #proBtn 文案刷回「🔒」，这里按状态再修正
+      acctFillSel();
+      if (_acctOpened) acctRender(_acctOpened);
       updateRange();
       if (window.__ready) run();
     });
@@ -2135,4 +2366,5 @@
   updateRange();
   bind();
   window.__ready = true;
-  run();})();
+  run();
+  acctLoad(true);})();

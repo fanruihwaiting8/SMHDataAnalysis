@@ -106,6 +106,27 @@
   .pro-only { display: none !important; }
   body.pro .pro-only { display: inline-flex !important; }
   body.pro .pro-only.blk { display: block !important; }
+  /* ---- 账户追踪卡（仅高级模式） ---- */
+  #acctCard .pp-msg { font-size: 12px; margin: 6px 0 0; min-height: 16px; line-height: 1.5; }
+  #acctCard .pp-msg.err { color: #f85149; }
+  #acctCard .pp-msg.ok { color: var(--accent); }
+  #acctCard .pp-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .field.acct-btn { justify-content: flex-end; }
+  .acct-form {
+    display: none; margin-top: 14px; padding: 14px;
+    border: 1px solid var(--border); border-radius: 9px; background: #0d1117;
+  }
+  .acct-form.show { display: block; }
+  .acct-out { margin-top: 16px; }
+  .acct-out table { width: auto; min-width: 560px; }
+  .acct-out th, .acct-out td { padding: 7px 16px 7px 0; border-bottom: 1px solid var(--border); text-align: left; }
+  .acct-out th { color: var(--muted); font-weight: 600; }
+  .acct-out td.name { font-weight: 700; }
+  .acct-out td.pos { color: var(--accent); font-weight: 700; }
+  .acct-out td.neg { color: #f85149; font-weight: 700; }
+  .acct-out tr.best td { background: rgba(63, 185, 80, .08); }
+  .acct-head { font-size: 12.5px; color: var(--muted); line-height: 1.7; margin-bottom: 10px; }
+  .acct-head b { color: var(--accent); }
   /* 档位输入框下方的推荐区间提示 */
   .band { font-size: 11px; color: #8b949e; margin-top: 3px; line-height: 1.4; }
   .band b { color: var(--accent); font-weight: 700; }
@@ -355,6 +376,73 @@
     </div>
   </details>
 
+  <!-- 账户追踪（高级模式）：录入「建仓日期 + 总投入 + 初始杠杆端占比」后，
+       随行情数据每日更新，展示四条策略（动态激进 / 动态稳健 / 纯基准端 / 纯杠杆端）
+       从建仓日跑到最新交易日的实时收益。账户清单存仓库 web/accounts.json，跨设备可见。 -->
+  <div class="card pro-only blk" id="acctCard">
+    <h2><span data-i18n="acct.h2">账户追踪</span> <span class="note" id="acctSub"></span></h2>
+    <div class="note" data-i18n="acct.intro" style="margin:-6px 0 12px">
+      记录你的真实建仓时间与投入，页面会随行情更新，自动算出「当初如果按各策略走，今天账户里会是多少钱」。</div>
+    <div class="row">
+      <div class="field">
+        <label data-i18n="acct.pick">选择账户</label>
+        <select id="acctSel"></select>
+      </div>
+      <div class="field">
+        <label data-i18n="acct.pw">账户密码</label>
+        <input id="acctPw" type="password" autocomplete="off" />
+      </div>
+      <div class="field acct-btn">
+        <button id="acctOpen" data-i18n="acct.open">解锁查看</button>
+      </div>
+      <div class="field acct-btn">
+        <button class="ghost" id="acctNewBtn" data-i18n="acct.new">＋ 新建账户</button>
+      </div>
+      <div class="field acct-btn">
+        <button class="ghost" id="acctReload" data-i18n="acct.reload">↻ 重新加载</button>
+      </div>
+    </div>
+    <div class="pp-msg" id="acctMsg"></div>
+
+    <!-- 新建账户表单：默认收起 -->
+    <div id="acctForm" class="acct-form">
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px" data-i18n="acct.form.h">新建账户</div>
+      <div class="row">
+        <div class="field">
+          <label data-i18n="acct.f.name">账户名称</label><input id="acctFName" type="text" maxlength="24" />
+        </div>
+        <div class="field">
+          <label data-i18n="acct.f.src">标的组合</label>
+          <select id="acctFSrc">
+            <option value="SMH">SMH / SOXL</option>
+            <option value="QQQ">QQQ / TQQQ</option>
+            <option value="USD">SMH / USD</option>
+          </select>
+        </div>
+        <div class="field">
+          <label data-i18n="acct.f.date">建仓日期</label><input id="acctFDate" type="date" />
+        </div>
+        <div class="field">
+          <label data-i18n="acct.f.total">总投入 ($)</label><input id="acctFTotal" type="number" value="100000" min="1" />
+        </div>
+        <div class="field">
+          <label data-i18n="acct.f.lev">初始杠杆端占比 (%)</label><input id="acctFLev" type="number" value="50" min="0" max="100" />
+        </div>
+        <div class="field">
+          <label data-i18n="acct.f.pw">账户密码（至少 4 位）</label><input id="acctFPw" type="password" autocomplete="new-password" />
+        </div>
+      </div>
+      <div class="pp-btns" style="margin-top:10px">
+        <button id="acctCreate" data-i18n="acct.f.create">创建并保存到云端</button>
+        <button class="ghost" id="acctCancel" data-i18n="acct.f.cancel">取消</button>
+      </div>
+      <div class="note" data-i18n="acct.f.note" style="margin-top:8px">
+        账户会写入仓库的 accounts.json（需要有写权限的访问令牌），因此换设备、换浏览器都能看到。密码只存哈希，不要用重要密码。</div>
+    </div>
+
+    <div id="acctOut" class="acct-out"></div>
+  </div>
+
   <!-- 参数区 -->
   <div class="card">
     <h2 data-i18n="param.h2">策略参数</h2>
@@ -546,7 +634,7 @@ document.write('<script src="data.js?v=9&t=' + SMH_CACHE_T + '"><\/script>');
 // 前端脚本同样附加 token：Safari 等浏览器对 index.html 自身的缓存很顽固，
 // 只靠手动 bump ?v= 时，拿到旧 index.html 的用户仍会继续加载旧 JS。
 (function () {
-  var files = ['i18n.js?v=32', 'backtest.js?v=22', 'app.js?v=46'];
+  var files = ['i18n.js?v=33', 'backtest.js?v=22', 'app.js?v=47'];
   for (var i = 0; i < files.length; i++) {
     document.write('<script src="' + files[i] + '&t=' + SMH_CACHE_T + '"><\/script>');
   }
@@ -594,13 +682,58 @@ function ghToken(forceAsk) {
 
 function ghApi(path, token, init) {
   init = init || {};
-  init.headers = {
+  // 合并调用方自带的头（例如写文件时的 Content-Type），不要整体覆盖
+  var h = {
     'Accept': 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'Authorization': 'Bearer ' + token
   };
+  if (init.headers) {
+    for (var k in init.headers) { if (Object.prototype.hasOwnProperty.call(init.headers, k)) h[k] = init.headers[k]; }
+  }
+  init.headers = h;
   return fetch('https://api.github.com/repos/' + GH_OWNER + '/' + GH_REPO + path, init);
 }
+
+// 把令牌与 API 封装暴露给 app.js（账户模块要把 web/accounts.json 写回仓库）。
+// 这里不做任何权限判断，调用方自己处理 401/403 并给提示。
+window.GH = {
+  owner: GH_OWNER,
+  repo: GH_REPO,
+  tokenKey: GH_TOKEN_KEY,
+  token: ghToken,
+  api: ghApi,
+  // 读取仓库里某个文本文件，返回 { text, sha }；404 时返回 null
+  readFile: function (path, token) {
+    return ghApi('/contents/' + path + '?ref=main&t=' + Date.now(), token).then(function (r) {
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json().then(function (j) {
+        var raw = (j.content || '').replace(/\n/g, '');
+        var bin = atob(raw);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return { text: new TextDecoder('utf-8').decode(bytes), sha: j.sha };
+      });
+    });
+  },
+  // 写回仓库（Contents API，需要令牌具备 Contents: Read and write 权限）
+  writeFile: function (path, token, text, message, sha) {
+    var bytes = new TextEncoder().encode(text);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    var body = { message: message, content: btoa(bin), branch: 'main' };
+    if (sha) body.sha = sha;
+    return ghApi('/contents/' + path, token, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      if (r.ok) return true;
+      return r.text().then(function (t) { throw new Error('HTTP ' + r.status + ' ' + t.slice(0, 200)); });
+    });
+  }
+};
 
 function ghLatestRunId(token) {
   return ghApi('/actions/workflows/' + GH_WORKFLOW + '/runs?per_page=1', token)
