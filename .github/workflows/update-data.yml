@@ -102,7 +102,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
 
@@ -110,10 +110,13 @@ jobs:
         with:
           enablement: true
 
+      # 上传与部署必须用同一代 artifact API：
+      # upload-pages-artifact@v3 + deploy-pages@v4 依赖的旧版 artifact 接口已停用，
+      # 会在部署步骤报 No artifacts named "github-pages" were found，必须同时升到 v5。
       - name: Upload web/ as Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: web
 
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
