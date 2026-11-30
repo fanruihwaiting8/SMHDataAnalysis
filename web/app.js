@@ -2252,6 +2252,12 @@
     }).catch((e) => {
       const m = e && e.message ? e.message : String(e);
       if (m === "__dup__") { acctMsg("acct.msg.dupName", {}, "err"); return; }
+      if (/\b401\b/.test(m)) {
+        // 令牌无效/过期：清掉本地缓存，让用户能重新输入
+        if (window.GH && window.GH.tokenKey) lsDel(window.GH.tokenKey);
+        acctMsg("acct.msg.badToken", {}, "err");
+        return;
+      }
       if (/\b(403|404)\b/.test(m)) { acctMsg("acct.msg.noWrite", {}, "err"); return; }
       acctMsg("acct.msg.saveFail", { e: m }, "err");
     });
@@ -2261,6 +2267,16 @@
     const on = (id, fn) => { if ($(id)) $(id).addEventListener("click", fn); };
     on("acctOpen", acctUnlock);
     on("acctReload", () => { acctLoad(false); });
+    on("acctToken", () => {
+      if (!window.GH || typeof window.GH.token !== "function") return;
+      const key = window.GH.tokenKey;
+      const before = key ? (lsGet(key) || "") : "";
+      window.GH.token(true); // 强制弹出输入框，覆盖已存的旧令牌
+      const after = key ? (lsGet(key) || "") : "";
+      if (!after) { acctMsg("acct.msg.tokenCleared", {}, "warn"); }
+      else if (after !== before) { acctMsg("acct.msg.tokenSet", {}, "ok"); }
+      else { acctMsg(""); }
+    });
     on("acctNewBtn", () => { acctMsg(""); acctFormShow(true); });
     on("acctCancel", () => { acctMsg(""); acctFormShow(false); });
     on("acctCreate", acctCreate);
