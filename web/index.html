@@ -424,7 +424,13 @@
           </select>
         </div>
         <div class="field">
-          <label data-i18n="acct.f.date">建仓日期</label><input id="acctFDate" type="date" />
+          <label data-i18n="acct.f.date">建仓日期</label>
+          <div class="dsel" id="acctDateSel">
+            <select class="d-y" data-i18n-aria="aria.acctY" aria-label="建仓年"></select>
+            <select class="d-m" data-i18n-aria="aria.acctM" aria-label="建仓月"></select>
+            <select class="d-d" data-i18n-aria="aria.acctD" aria-label="建仓日"></select>
+          </div>
+          <input id="acctFDate" type="hidden" />
         </div>
         <div class="field">
           <label data-i18n="acct.f.total">总投入 ($)</label><input id="acctFTotal" type="number" value="100000" min="1" />
@@ -638,7 +644,7 @@ document.write('<script src="data.js?v=9&t=' + SMH_CACHE_T + '"><\/script>');
 // 前端脚本同样附加 token：Safari 等浏览器对 index.html 自身的缓存很顽固，
 // 只靠手动 bump ?v= 时，拿到旧 index.html 的用户仍会继续加载旧 JS。
 (function () {
-  var files = ['i18n.js?v=34', 'backtest.js?v=22', 'app.js?v=48'];
+  var files = ['i18n.js?v=35', 'backtest.js?v=22', 'app.js?v=49'];
   for (var i = 0; i < files.length; i++) {
     document.write('<script src="' + files[i] + '&t=' + SMH_CACHE_T + '"><\/script>');
   }

@@ -2058,6 +2058,17 @@
   let _acctList = [];
   let _acctSha = "";      // 写回时用于乐观锁
   let _acctOpened = null; // 当前已解锁的账户
+  let _acctDateSel = null; // 建仓日期：复用主面板的三段下拉（原生 date 控件在部分浏览器点不开）
+
+  // 建仓日期只允许选该组合真实存在行情的交易日；换组合时重填可选日期
+  function acctSyncDates(keep) {
+    if (!_acctDateSel) return;
+    const srcKey = ($("acctFSrc") && $("acctFSrc").value) || "SMH";
+    const src = SOURCES[srcKey] || SOURCES.SMH;
+    const common = BT.commonDates(src.a, src.b);
+    if (!common.length) return;
+    _acctDateSel.setDates(common, common[common.length - 1], keep !== false);
+  }
 
   function acctEsc(s) {
     return String(s === undefined || s === null ? "" : s).replace(/[&<>"']/g, (c) =>
@@ -2087,11 +2098,13 @@
       .then((j) => {
         _acctList = (j && j.accounts) || [];
         acctFillSel();
+      acctSyncDates(true);   // 年/月/日文案跟随语言重填
         if (!quiet) acctMsg(_acctList.length ? "" : "acct.msg.empty");
       })
       .catch((e) => {
         _acctList = [];
         acctFillSel();
+      acctSyncDates(true);   // 年/月/日文案跟随语言重填
         acctMsg("acct.msg.loadFail", { e: e.message }, "err");
       });
   }
@@ -2192,6 +2205,7 @@
   function acctFormShow(show) {
     const f = $("acctForm");
     if (f) f.classList.toggle("show", !!show);
+    if (show) acctSyncDates(true);
     if (show && $("acctFName")) $("acctFName").focus();
   }
 
@@ -2240,6 +2254,7 @@
         .then(() => {
           _acctList = list;
           acctFillSel();
+      acctSyncDates(true);   // 年/月/日文案跟随语言重填
           if ($("acctSel")) $("acctSel").value = acc.id;
           lsSet(ACCT_LS_LAST, acc.id);
           ["acctFName", "acctFPw"].forEach((id) => { if ($(id)) $(id).value = ""; });
@@ -2265,6 +2280,13 @@
 
   function bindAcct() {
     const on = (id, fn) => { if ($(id)) $(id).addEventListener("click", fn); };
+    if ($("acctDateSel") && $("acctFDate")) {
+      _acctDateSel = DateSel("acctDateSel", "acctFDate", null);
+      acctSyncDates(false);
+    }
+    if ($("acctFSrc")) {
+      $("acctFSrc").addEventListener("change", () => acctSyncDates(true));
+    }
     on("acctOpen", acctUnlock);
     on("acctReload", () => { acctLoad(false); });
     on("acctToken", () => {
@@ -2361,6 +2383,7 @@
       renderRecStyleNote();
       applyProUI();   // applyStatic 会把 #proBtn 文案刷回「🔒」，这里按状态再修正
       acctFillSel();
+      acctSyncDates(true);   // 年/月/日文案跟随语言重填
       if (_acctOpened) acctRender(_acctOpened);
       updateRange();
       if (window.__ready) run();
