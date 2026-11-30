@@ -27,7 +27,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # enablement: true 让 action 在 Pages 未启用时自动启用并设为 Actions 部署模式，
       # 避免首次运行报 "Get Pages site failed ... Not Found"
@@ -35,10 +35,12 @@ jobs:
         with:
           enablement: true
 
+      # 上传/部署必须用同一代 artifact API：v3/v4 组合会报
+      # "No artifacts named github-pages were found"（旧 artifact API 已停用）
       - name: Upload web/ as Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: web
 
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
