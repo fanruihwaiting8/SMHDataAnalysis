@@ -59,6 +59,53 @@
     },
   };
 
+  // ---- 稳健档推荐（tools/optimize_robust_bands.py 的 robust 口径）----
+  // 与上面的「激进档」同一套三段式搜索，区别有两点：
+  //   1) 回撤护栏收紧（SMH 82%->60%，QQQ 75%->55%，USD 60%->52%）
+  //   2) 排序目标从「多起点中位倍数」换成「倍数 / 最大回撤」的风险调整口径
+  // 只收紧护栏是不够的——目标仍是收益最大时，「尽量晚减、一次减完」永远胜出，
+  // 减仓档会退化成 0/0/100。换成风险调整口径后，渐进减仓（如 20/20/100）才
+  // 被选出来：回撤明显下降，最差情形几乎不变，代价是中位收益下降。
+  const REC_SAFE_BY_SOURCE = {
+    // SMH/SOXL 近 10 年：全窗 133.5x / -56.8%，多起点中位 39.3x、最差 7.21x
+    SMH: {
+      dd: { 15: 0, 25: 0, 35: 50, 45: 90, 50: 50 },
+      rb: { 50: 20, 100: 20, 200: 100 },
+    },
+    // QQQ/TQQQ 近 10 年：全窗 23.4x / -54.9%，多起点中位 7.7x、最差 2.08x
+    QQQ: {
+      dd: { 15: 0, 25: 25, 35: 75, 45: 50, 50: 50 },
+      rb: { 50: 20, 100: 100, 200: 100 },
+    },
+    // SMH/USD 近 10 年：全窗 102.2x / -51.7%，多起点中位 39.9x、最差 5.62x
+    // 该组杠杆端只有 2 倍、本身回撤就小，风险调整口径下减仓档仍停在 0/0/100。
+    USD: {
+      dd: { 15: 0, 25: 0, 35: 50, 45: 100, 50: 50 },
+      rb: { 50: 0, 100: 0, 200: 100 },
+    },
+  };
+  const REC_SAFE_BANDS = {
+    SMH: {
+      dd: { 15: [0, 0], 25: [0, 0], 35: [50, 50], 45: [75, 100], 50: [25, 75] },
+      rb: { 50: [20, 20], 100: [20, 20], 200: [100, 100] },
+    },
+    QQQ: {
+      dd: { 15: [0, 0], 25: [25, 25], 35: [75, 75], 45: [25, 75], 50: [25, 75] },
+      rb: { 50: [20, 40], 100: [80, 100], 200: [100, 100] },
+    },
+    USD: {
+      dd: { 15: [0, 0], 25: [0, 0], 35: [25, 50], 45: [75, 100], 50: [25, 75] },
+      rb: { 50: [0, 0], 100: [0, 20], 200: [100, 100] },
+    },
+  };
+  // 两档在「近 10 年、一次性投入、默认 50:50 起步」口径下的历史表现，
+  // 用于切换时给一句直观对比（倍数 / 最大回撤）。
+  const REC_STATS = {
+    SMH: { aggr: [318.3, -72.7], safe: [133.5, -56.8] },
+    QQQ: { aggr: [21.6, -60.9], safe: [23.4, -54.9] },
+    USD: { aggr: [116.7, -57.9], safe: [102.2, -51.7] },
+  };
+
   // 每月定投比例（占「基准端+杠杆端」起始资金之和的百分比）。
   // 勾上页面的「每月定投」后，每月第一个交易日注入 起始资金 × DCA_PCT%，
   // 注入额全部买入基准端（是否换成杠杆端仍由回撤档位规则决定）。
@@ -248,7 +295,8 @@
   // 区间按一次性投入口径搜索得到；勾选每月定投时推荐单点会变，区间仅作参考。
   function updateBands() {
     const src = $("source") ? $("source").value : "SMH";
-    const band = REC_BANDS[src] || REC_BANDS.SMH;
+    const tbl = recStyle() === "safe" ? REC_SAFE_BANDS : REC_BANDS;
+    const band = tbl[src] || tbl.SMH || REC_BANDS.SMH;
     const rec = recOf(src, false);
     [["dd", DD], ["rb", RB]].forEach(([kind, levels]) => {
       levels.forEach((lv) => {
@@ -276,15 +324,45 @@
 
   // 把当前数据源的推荐档位填入补仓/减仓输入框（与桌面 GUI 行为一致）
   // 勾上「每月定投」时改用定投口径重新优化出的推荐参数。
+  // 一次性投入口径下还分「激进 / 稳健」两套（见 REC_BY_SOURCE / REC_SAFE_BY_SOURCE），
+  // 由页面上的推荐风格下拉决定；定投口径只有一套，不随该下拉变化。
+  function recStyle() {
+    const el = $("recStyle");
+    return el && el.value === "safe" ? "safe" : "aggr";
+  }
   function recOf(srcKey, dca) {
-    const table = dca ? REC_DCA_BY_SOURCE : REC_BY_SOURCE;
+    if (dca) {
+      return REC_DCA_BY_SOURCE[srcKey]
+        || REC_BY_SOURCE[srcKey] || { dd: REC_DD, rb: REC_RB };
+    }
+    const table = recStyle() === "safe" ? REC_SAFE_BY_SOURCE : REC_BY_SOURCE;
     return table[srcKey] || REC_BY_SOURCE[srcKey] || { dd: REC_DD, rb: REC_RB };
+  }
+  // 推荐风格切换后的提示：两档在近 10 年口径下的倍数 / 最大回撤对比
+  function renderRecStyleNote() {
+    const el = $("recStyleNote");
+    if (!el) return;
+    const srcKey = $("source") ? $("source").value : "SMH";
+    const st = REC_STATS[srcKey];
+    if (!st) { el.textContent = ""; return; }
+    // 定投口径的推荐只有一套，此时下拉不生效，直接说明一句
+    if (dcaOn()) { el.textContent = T("rec.style.dcaNote"); return; }
+    const style = recStyle();
+    const cur = st[style], other = st[style === "safe" ? "aggr" : "safe"];
+    el.textContent = T("rec.style.note", {
+      name: T("rec.style." + style),
+      mult: cur[0].toLocaleString(undefined, { maximumFractionDigits: 1 }),
+      mdd: cur[1].toFixed(1),
+      omult: other[0].toLocaleString(undefined, { maximumFractionDigits: 1 }),
+      omdd: other[1].toFixed(1),
+    });
   }
   function fillRecommend() {
     const rec = recOf($("source").value, dcaOn());
     document.querySelectorAll(".dd").forEach((el) => el.value = rec.dd[+el.dataset.lv]);
     document.querySelectorAll(".rb").forEach((el) => el.value = rec.rb[+el.dataset.lv]);
     updateBands();
+    renderRecStyleNote();
   }
   // ---- 起始日在历史价格空间中的位置 ----
   // phaseTimeline 的 peak / activeTrough 是从数据最早一天累积的，正好能回答
@@ -2108,6 +2186,10 @@
     $("run").addEventListener("click", run);
     $("source").addEventListener("change", () => { fillRecommend(); updateRange(true); run(); });
     $("recommend").addEventListener("click", () => { fillRecommend(); run(); });
+    // 推荐风格（激进 / 稳健）切换：直接把对应那套参数填进去并重算
+    if ($("recStyle")) {
+      $("recStyle").addEventListener("change", () => { fillRecommend(); run(); });
+    }
     // 改动任一档位数值时，刷新「是否落在推荐区间内」的提示（不重跑回测）
     document.querySelectorAll(".dd, .rb").forEach((el) => {
       el.addEventListener("input", updateBands);
@@ -2174,6 +2256,7 @@
         if (el && lb) lb.textContent = T("inp.rbLabel", { lv: el.dataset.lv });
       });
       updateBands();
+      renderRecStyleNote();
       applyProUI();   // applyStatic 会把 #proBtn 文案刷回「🔒」，这里按状态再修正
       updateRange();
       if (window.__ready) run();

@@ -122,6 +122,12 @@
   }
   .chk input { min-width: 0; width: 14px; height: 14px; accent-color: var(--primary); cursor: pointer; }
   .chk.on { border-color: var(--primary); color: #fff; }
+  /* 推荐风格下拉：外壳复用 .chk，内层 select 去边框，避免套出双层框 */
+  #recStyleWrap select {
+    border: none; background: transparent; color: var(--accent);
+    padding: 0 2px; font-size: 13px; min-width: 0; cursor: pointer;
+  }
+  #recStyleNote { max-width: 420px; line-height: 1.5; padding-bottom: 7px; }
   /* 勾选框右侧的累计定投额 */
   .dcaSum {
     display: inline-flex; align-items: center; font-size: 12.5px;
@@ -410,6 +416,14 @@
     <div class="grp row">
       <button id="run" data-i18n="btn.run">运行回测</button>
       <button class="ghost" id="recommend" data-i18n="btn.recommend">填入推荐参数</button>
+      <label class="chk" id="recStyleWrap" data-i18n-title="rec.style.title" title="激进档追求收益最大（减仓偏晚、一次减完，回撤更深）；稳健档在更严的回撤护栏下按「收益/回撤」排序，减仓改为分批渐进，回撤明显更小、收益也更低">
+        <span data-i18n="rec.style.label">推荐风格</span>
+        <select id="recStyle">
+          <option value="aggr" data-i18n="rec.style.aggr">激进（收益优先）</option>
+          <option value="safe" data-i18n="rec.style.safe">稳健（回撤优先）</option>
+        </select>
+      </label>
+      <span class="note" id="recStyleNote"></span>
       <label class="chk" id="dcaWrap" data-i18n-title="dca.title" title="每月第一个交易日注入「基准端+杠杆端起始资金之和」的 1%，全额买入基准端，之后是否换成杠杆端仍由上面的回撤档位决定">
         <input type="checkbox" id="dca" /> <span data-i18n="dca.label">每月定投（起始资金的 1%）</span>
       </label>
@@ -630,7 +644,7 @@ document.write('<script src="data.js?v=9&t=' + SMH_CACHE_T + '"><\/script>');
 // 前端脚本同样附加 token：Safari 等浏览器对 index.html 自身的缓存很顽固，
 // 只靠手动 bump ?v= 时，拿到旧 index.html 的用户仍会继续加载旧 JS。
 (function () {
-  var files = ['i18n.js?v=30', 'backtest.js?v=21', 'app.js?v=44'];
+  var files = ['i18n.js?v=31', 'backtest.js?v=21', 'app.js?v=45'];
   for (var i = 0; i < files.length; i++) {
     document.write('<script src="' + files[i] + '&t=' + SMH_CACHE_T + '"><\/script>');
   }

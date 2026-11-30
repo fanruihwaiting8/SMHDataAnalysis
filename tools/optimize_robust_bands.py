@@ -48,15 +48,22 @@ TOPK = 160                # 进入多起点评估的候选数
 KEEP = 0.85               # 近优集合：中位倍数 >= 最优中位 × KEEP
 KEEP_WORST = 0.70         # 且最差起点倍数 >= 最优方案最差倍数 × KEEP_WORST
 
-RB_CANDS = [
-    {50: 0, 100: 0, 200: 100},
-    {50: 0, 100: 30, 200: 100},
-    {50: 0, 100: 50, 200: 100},
-    {50: 0, 100: 70, 200: 100},
-    {50: 0, 100: 100, 200: 0},
-    {50: 30, 100: 50, 200: 100},
-    {50: 50, 100: 100, 200: 0},
-]
+# 「反弹减仓」三档的候选集。
+# 早期这里只有 7 个手工组合，其中 5 个都是 {200:100}，导致 Phase 3 统计出的减仓
+# 推荐区间天然退化成一个点（0~0 / 0~0 / 100~100），看上去像「只有涨 200% 才全卖」
+# 这种绝对规则。现改为按 RB_STEP 生成的单调非减全网格（反弹档越高减得越多，符合
+# 业务语义），让减仓档和补仓档一样参与真实搜索。
+RB_STEP = 20
+
+
+def rb_candidates(step=RB_STEP):
+    vals = list(range(0, 101, step))
+    return [{50: a, 100: b, 200: c}
+            for a in vals for b in vals for c in vals
+            if a <= b <= c]
+
+
+RB_CANDS = rb_candidates()
 
 
 def reserve_ok(dd_pcts):
@@ -82,6 +89,13 @@ def main():
     window = (sys.argv[2] if len(sys.argv) > 2 else "10y").lower()
     step = int(sys.argv[3]) if len(sys.argv) > 3 else 25
     cap = float(sys.argv[4]) if len(sys.argv) > 4 else DD_CAP.get(group, 0.85)
+    # 第 5 个参数：排序口径
+    #   aggr（默认）—— 纯收益：Phase1 按全窗倍数、Phase2 按多起点中位倍数
+    #   robust      —— 风险调整：倍数 / 最深回撤（类 Calmar），用于「稳健档」推荐。
+    # 只靠 cap 收紧是不够的：目标仍是收益最大时，「尽量晚减、一次减完」永远胜出，
+    # 减仓档会退化成 0/0/100。换成风险调整口径后渐进减仓才有机会被选出来。
+    mode = (sys.argv[5] if len(sys.argv) > 5 else "aggr").lower()
+    robust = mode.startswith("rob")
 
     ctx = og.build_ctx(group, window, 0.0)
     ctx["trough_at"] = build_trough_at(ctx)
@@ -92,7 +106,8 @@ def main():
     print(f"{na} / {nb}  参数推荐区间搜索   {common[0]} -> {common[-1]} "
           f"({len(common)} 日, {ctx['label']})")
     print(f"护栏：最大回撤 <= {cap:.0%}；-35 档后基准端剩余 >= "
-          f"{RESERVE_MIN:.0%}；网格步长 {step}")
+          f"{RESERVE_MIN:.0%}；网格步长 {step}；口径 "
+          f"{'robust（风险调整 倍数/回撤）' if robust else 'aggr（纯收益）'}")
     print("=" * 84)
 
     r_fix = simulate(ctx, [0] * 5, [0] * 3)
@@ -118,7 +133,7 @@ def main():
         print(f"护栏 {cap:.0%} 下无解——该组回撤下界为 "
               f"{r_fix['mdd'] * 100:.1f}%，请放宽 cap")
         return
-    pool.sort(key=lambda t: -t[0])
+    pool.sort(key=lambda t: -(t[0] / abs(t[3]) if robust else t[0]))
     print(f"  过护栏方案 {len(pool)} 个，全窗口最优 {pool[0][0]:,.1f}x "
           f"(回撤 {pool[0][3] * 100:.1f}%) dd={list(pool[0][1])} "
           f"rb={list(pool[0][2])}")
@@ -137,7 +152,11 @@ def main():
             "med": st.median(ms), "worst": min(ms),
             "worst_mdd": min(x["mdd"] for x in rows),
         })
-    scored.sort(key=lambda d: -d["med"])
+    for d in scored:
+        # 注意：分母用「全窗口最大回撤」而不是多起点最深回撤——后者往往被某个
+        # 极端进场点主导，对所有方案几乎是同一个常数，除下去不改变排序。
+        d["score"] = (d["med"] / abs(d["mdd"])) if robust else d["med"]
+    scored.sort(key=lambda d: -d["score"])
 
     print(f"\n  前 12 名（按多起点中位倍数）")
     print(f"  {'dd':<24}{'rb':<18}{'全窗倍数':>10}{'全窗回撤':>10}"
@@ -152,9 +171,10 @@ def main():
     # ---- Phase 3：近优鲁棒集合 -> 每档推荐区间 ----
     best = scored[0]
     keep = [d for d in scored
-            if d["med"] >= best["med"] * KEEP
+            if d["score"] >= best["score"] * KEEP
             and d["worst"] >= best["worst"] * KEEP_WORST]
-    print(f"\nPhase 3  近优鲁棒集合：中位 >= {best['med'] * KEEP:,.1f}x 且 "
+    print(f"\nPhase 3  近优鲁棒集合：{'score' if robust else '中位'} >= "
+          f"{best['score'] * KEEP:,.2f} 且 "
           f"最差 >= {best['worst'] * KEEP_WORST:,.2f}x -> {len(keep)} 个方案")
 
     print(f"\n  ---- 加杠杆（回撤补仓）推荐区间 ----")
