@@ -974,6 +974,144 @@
     return h + roadmapBottomTable(src, st, dd, rb);
   }
 
+  // ---- 回到前高推演（只在深度回撤时出现）----
+  // 深度回撤里真正想知道的是「要涨多少才回本、那时候这笔钱变多少」。
+  // 基准端那半是确定的数学题：从现价涨回历史峰值即 peak/price-1。
+  // 杠杆端那半没有封闭解（路径依赖 + 日内复利损耗），这里用历史同档样本标定一个放大系数：
+  //   amp = (动态策略终值倍数 - 1) / (同期纯持基准端终值倍数 - 1)
+  // 含义是「基准端每回本 1 个点，整个组合实际赚了几个点」，再乘当下所需涨幅即得预测。
+  // 之所以不直接取样本的终值倍数：同档样本里既有刚跌到该档的、也有已快回到前高的，
+  // 各自需要的涨幅天差地别，不先归一化就没法外推到当下这个位置。
+  const BTP_TIER_MIN = 25;        // 浅回撤不给这段推演
+  const BTP_GAP = 10;             // 相邻样本至少隔 10 个交易日
+  const BTP_MIN_SAMPLES = 5;
+
+  // 历史上「最深已触发档恰为 tier、且仍在本轮补仓段」的进场日，
+  // 各自向后找首个收盘价回到进场时历史峰值的那一天。
+  function btpSamples(src, tier) {
+    const seq = [];
+    BT.replayState(src.a, src.b, (d) => {
+      seq.push({
+        index: d.index, date: d.date, price: d.price, peak: d.peak,
+        ddPct: d.ddPct, rbPct: d.rbPct, segActive: d.segActive,
+        troughStale: d.troughStale,
+        ddFired: Array.from(d.ddFired), rbFired: Array.from(d.rbFired),
+      });
+    });
+    const rows = [];
+    let pending = 0, last = -1e9;
+    for (let i = 0; i < seq.length; i++) {
+      const s = seq[i];
+      if (!s.segActive || !s.ddFired.length) continue;
+      if (Math.max.apply(null, s.ddFired) !== tier) continue;
+      if (s.index - last < BTP_GAP) continue;
+      last = s.index;
+      let hit = -1;
+      for (let j = i + 1; j < seq.length; j++) {
+        if (seq[j].price >= s.peak) { hit = j; break; }
+      }
+      if (hit < 0) { pending += 1; continue; }   // 至今没回到前高，不能当样本，但要如实报出来
+      rows.push({ st: s, endDate: seq[hit].date, days: seq[hit].index - s.index });
+    }
+    return { tier, rows, pending };
+  }
+
+  function btpAnalysis(src, st, dd, rb) {
+    if (!st.segActive || !st.ddFired.length) return null;
+    const maxFired = Math.max.apply(null, st.ddFired);
+    if (maxFired < BTP_TIER_MIN) return null;
+    const needA = st.peak / st.latestPrice - 1;
+    if (!(needA > 0.0001)) return null;
+
+    // 优先用与当下相同的档位；样本不足时逐级降档，仍不足就取样本最多的那档
+    let best = null;
+    const tiers = DD.filter((lv) => lv >= BTP_TIER_MIN && lv <= maxFired)
+      .slice().sort((x, y) => y - x);
+    for (const tv of tiers) {
+      const cand = btpSamples(src, tv);
+      if (!best || cand.rows.length > best.rows.length) best = cand;
+      if (cand.rows.length >= BTP_MIN_SAMPLES) { best = cand; break; }
+    }
+    if (!best || !best.rows.length) return null;
+
+    const UNIT = 10000, amps = [], years = [];
+    for (const s of best.rows) {
+      const w = Math.max(0, Math.min(100,
+        Math.round(ladderWeight(s.st, dd, rb) / ADVICE_W_STEP) * ADVICE_W_STEP));
+      const capB = UNIT * w / 100;
+      let r;
+      try {
+        r = BT.runBacktest({
+          keyA: src.a, keyB: src.b, capA: UNIT - capB, capB,
+          drawdowns: dd, rebounds: rb,
+          startDate: s.st.date, endDate: s.endDate,
+          monthlyPct: 0, holdDays: holdDaysNow(), holdRatio: HOLD_RATIO,
+          ...trendOpts(),
+        });
+      } catch (e) { continue; }
+      const ha = r.equityHoldA[r.equityHoldA.length - 1] / UNIT;
+      if (!(ha > 1.0001)) continue;
+      amps.push((r.finalTotal / UNIT - 1) / (ha - 1));
+      years.push(s.days / 252);
+    }
+    if (amps.length < 2) return null;
+    const srt = amps.slice().sort((x, y) => x - y);
+    const q = (p) => srt[Math.min(srt.length - 1,
+      Math.max(0, Math.round((srt.length - 1) * p)))];
+    return {
+      tier: best.tier, n: amps.length, pending: best.pending, needA,
+      medAmp: median(amps), loAmp: q(0.25), hiAmp: q(0.75),
+      minAmp: srt[0], maxAmp: srt[srt.length - 1],
+      medYears: median(years),
+      minYears: Math.min.apply(null, years),
+      maxYears: Math.max.apply(null, years),
+      firstDate: best.rows[0].st.date,
+      lastDate: best.rows[best.rows.length - 1].st.date,
+    };
+  }
+
+  function renderBackToPeak(src, st, dd, rb, total) {
+    if (!(total > 0)) return "";
+    const a = btpAnalysis(src, st, dd, rb);
+    if (!a) return "";
+    const mult = (amp) => 1 + amp * a.needA;
+    const pct = (m) => `${(m - 1) >= 0 ? "+" : ""}${((m - 1) * 100).toFixed(1)}%`;
+    const row = (label, m, basis, hl) => `<tr${hl ? ' style="background:rgba(96,165,250,.14);font-weight:700"' : ""}>`
+      + `<td>${label}</td><td><b>${fmtMoney(total * m)}</b></td>`
+      + `<td>${pct(m)}</td><td>${basis}</td></tr>`;
+    const rangeRow = (label, lo, hi, basis) => `<tr style="opacity:.85"><td>${label}</td>`
+      + `<td>${fmtMoney(total * mult(lo))} ~ ${fmtMoney(total * mult(hi))}</td>`
+      + `<td>${pct(mult(lo))} ~ ${pct(mult(hi))}</td><td>${basis}</td></tr>`;
+
+    let h = `<div class="adv-sec">${T("adv.btp.sec", { na: src.na })}</div>`
+      + '<div class="note" style="margin-bottom:8px">'
+      + T("adv.btp.note", {
+          na: src.na, px: fmtPrice(st.latestPrice), peak: fmtPrice(st.peak),
+          pd: st.peakDate, need: (a.needA * 100).toFixed(1),
+          ddp: st.ddPct.toFixed(2), tier: a.tier, n: a.n,
+          pend: a.pending ? T("adv.btp.note.pend", { pend: a.pending }) : "",
+          d1: a.firstDate, d2: a.lastDate,
+          y: a.medYears.toFixed(1), y1: a.minYears.toFixed(1), y2: a.maxYears.toFixed(1),
+        })
+      + "</div>"
+      + '<div class="tbl-wrap"><table class="cmp-tbl"><thead><tr>'
+      + `<th>${T("adv.btp.th.case")}</th>`
+      + `<th>${T("adv.btp.th.money", { total: fmtMoney(total) })}</th>`
+      + `<th>${T("adv.btp.th.gain")}</th><th>${T("adv.btp.th.basis")}</th>`
+      + "</tr></thead><tbody>";
+    h += row(T("adv.btp.row.holdA", { na: src.na }), 1 + a.needA,
+      T("adv.btp.basis.holdA", { need: (a.needA * 100).toFixed(1) }));
+    h += row(T("adv.btp.row.med"), mult(a.medAmp),
+      T("adv.btp.basis.amp", { amp: a.medAmp.toFixed(2) }), true);
+    h += rangeRow(T("adv.btp.row.iqr"), a.loAmp, a.hiAmp,
+      T("adv.btp.basis.iqr", { lo: a.loAmp.toFixed(2), hi: a.hiAmp.toFixed(2) }));
+    h += rangeRow(T("adv.btp.row.ext"), a.minAmp, a.maxAmp,
+      T("adv.btp.basis.ext", { lo: a.minAmp.toFixed(2), hi: a.maxAmp.toFixed(2) }));
+    h += "</tbody></table></div>";
+    h += `<div class="note" style="margin-top:6px">${T("adv.btp.tail", { na: src.na, n: a.n })}</div>`;
+    return h;
+  }
+
   // 单个方案框：初始买法 + 该配比在样本上的表现
   function advicePlanBox(title, tag, r, src, total, best) {
     const capB = total * r.w / 100, capA = total - capB;
@@ -1319,6 +1457,7 @@
         + "</div>";
       html += renderAdviceSimilar(src, similarAnalysis(src.a, SIM_WIN, SIM_TOP));
       html += renderAdviceActions(src, st, dd, rb, total, 0);
+      html += renderBackToPeak(src, st, dd, rb, total);
       if (proOn()) html += renderPriceRoadmap(src, st, dd, rb, total, 0);
       body.innerHTML = html;
       return;
@@ -1361,6 +1500,7 @@
     const recW = recommended.w;
     const recA = total * (100 - recW) / 100, recB = total * recW / 100;
     html += renderAdviceActions(src, st, dd, rb, recA, recB);
+    html += renderBackToPeak(src, st, dd, rb, total);
     // 高级模式：再把上下两个方向合成一条 SMH 价格轴的行动路线图
     if (proOn()) html += renderPriceRoadmap(src, st, dd, rb, recA, recB);
     body.innerHTML = html;

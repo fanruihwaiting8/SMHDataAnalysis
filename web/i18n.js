@@ -813,6 +813,44 @@ Object.assign(window.I18N.en, {
   "adv.hz.tail": "How to read this: the shorter the horizon, the more the single worst sample decides your outcome, so the leveraged weight should be lower. Stretch the horizon to 5-10 years and compounding lifts both the median and the worst case, which is when the full weight finally wins. The protection column is almost always a net loss because its cost compounds year after year — worth considering over 1-3 years when being cut in half mid-way is the main fear, but over long horizons simply holding a lower weight beats it. Note: every conclusion on this page rests on the data since 2010, a window that never contained a multi-year bear market like 2000-2002; if one occurs, the \"skip protection for the long run\" conclusion flips.",
 });
 
+/* ---------- 进场建议：回到前高推演 ---------- */
+Object.assign(window.I18N.zh, {
+  "adv.btp.sec": "回到前高推演：等 {na} 涨回历史高点时，这笔钱大概是多少",
+  "adv.btp.note": "{na} 现价 <b>{px}</b>，历史高点 <b>{peak}</b>（{pd}），当前距峰值 -{ddp}%。也就是说 {na} 需要再涨 <b>+{need}%</b> 才回到前高——这一步是确定的数学结果。杠杆端能把它放大多少倍，则用历史同处境样本来标定：筛出本轮最深已触发档同为 <b>-{tier}%</b> 的历史日子（{d1} ~ {d2}，共 <b>{n}</b> 个已回到前高的样本{pend}），各自按当时的推荐配比跑一遍本页策略，得到「组合涨幅 ÷ 基准端涨幅」的放大系数。这些样本从触发到回前高耗时中位 <b>{y} 年</b>（{y1} ~ {y2} 年）。",
+  "adv.btp.note.pend": "，另有 {pend} 个至今仍未回到前高、未计入",
+  "adv.btp.th.case": "情形",
+  "adv.btp.th.money": "回到前高时资金（本金 {total}）",
+  "adv.btp.th.gain": "相对今天涨幅",
+  "adv.btp.th.basis": "依据",
+  "adv.btp.row.holdA": "只拿 {na} 不动",
+  "adv.btp.row.med": "按本页建议配比 + 动态策略（中位）",
+  "adv.btp.row.iqr": "中间半数样本区间",
+  "adv.btp.row.ext": "样本最差 ~ 最好",
+  "adv.btp.basis.holdA": "就是 {na} 自己回本的 +{need}%",
+  "adv.btp.basis.amp": "放大系数中位 {amp}×",
+  "adv.btp.basis.iqr": "放大系数 {lo}× ~ {hi}×",
+  "adv.btp.basis.ext": "放大系数 {lo}× ~ {hi}×",
+  "adv.btp.tail": "怎么用：中位那一行是「历史上处境相同的人，按同样规则走到 {na} 回前高那天，拿到的结果」，不是承诺。{n} 个样本全部来自 2010 年以来的几段急跌急涨行情，并不包含多年慢熊；若这轮回前高耗时远超上表的中位年数，期间还要再经历更深回撤和更多次补仓，放大系数会被压到区间下沿甚至更低。",
+});
+Object.assign(window.I18N.en, {
+  "adv.btp.sec": "Back-to-peak projection: what this money looks like when {na} regains its high",
+  "adv.btp.note": "{na} trades at <b>{px}</b> versus its all-time high of <b>{peak}</b> ({pd}), i.e. -{ddp}% from the peak. {na} therefore needs <b>+{need}%</b> to get back to that high — that part is plain arithmetic. How much the leveraged sleeve multiplies it is calibrated on history: we take past days whose deepest triggered add level was also <b>-{tier}%</b> ({d1} to {d2}, <b>{n}</b> samples that did regain the peak{pend}), run this page's strategy on each with the weight recommended at the time, and record the amplification = portfolio gain / benchmark gain. Those samples took a median of <b>{y} years</b> ({y1} to {y2}) to get back.",
+  "adv.btp.note.pend": "; {pend} more have not regained the peak yet and are excluded",
+  "adv.btp.th.case": "Case",
+  "adv.btp.th.money": "Value at the old high (capital {total})",
+  "adv.btp.th.gain": "Gain vs today",
+  "adv.btp.th.basis": "Basis",
+  "adv.btp.row.holdA": "Just hold {na}",
+  "adv.btp.row.med": "Recommended weight + dynamic strategy (median)",
+  "adv.btp.row.iqr": "Middle half of samples",
+  "adv.btp.row.ext": "Worst to best sample",
+  "adv.btp.basis.holdA": "{na} simply recovering its +{need}%",
+  "adv.btp.basis.amp": "median amplification {amp}x",
+  "adv.btp.basis.iqr": "amplification {lo}x to {hi}x",
+  "adv.btp.basis.ext": "amplification {lo}x to {hi}x",
+  "adv.btp.tail": "How to read this: the median row is what someone in the same position historically ended up with by the day {na} regained its high — not a promise. All {n} samples come from the sharp selloff-and-rebound episodes since 2010 and include no multi-year grinding bear market; if this recovery takes far longer than the median above, it will bring deeper drawdowns and more add-on steps along the way, and the amplification is likely to sit at the low end of the range or below it.",
+});
+
 /* ----------进场建议：概览与样本说明 ---------- */
 Object.assign(window.I18N.zh, {
   "adv.noData": "暂无可用数据或投入资金为 0，无法给出建议。",
