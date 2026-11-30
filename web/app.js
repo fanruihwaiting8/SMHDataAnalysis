@@ -151,10 +151,6 @@
     return n > 0 ? n : 0;
   }
 
-  // 趋势过滤（高级模式专属，默认关闭）：《Leverage for the Long Run》的
-  // 200 日均线动态杠杆轮动 + 均线包络带阶梯离场。
-  // 只在网页版实现，关闭时与 Python 引擎结果完全一致。
-  const TREND_DEF = { long: 200, short: 50, buf: 3, confirm: 2, cut: 30, deep: 35 };
   function numOf(id, dflt, min, max) {
     const el = $(id);
     let v = el ? +el.value : NaN;
@@ -162,32 +158,6 @@
     if (min != null) v = Math.max(min, v);
     if (max != null) v = Math.min(max, v);
     return v;
-  }
-  function trendOn() { return !!(proOn() && $("trendOn") && $("trendOn").checked); }
-  // 趋势参数读取单独抽出：主回测（trendOpts）与「混合保护」对照曲线（hybridOpts）共用，
-  // 后者即使没开高级模式也要能拿到一套默认参数。
-  function trendParams() {
-    return {
-      trendLong: Math.round(numOf("trendLong", TREND_DEF.long, 20, 400)),
-      trendShort: Math.round(numOf("trendShort", TREND_DEF.short, 5, 200)),
-      trendBuf: numOf("trendBuf", TREND_DEF.buf, 0, 30),
-      trendConfirm: Math.round(numOf("trendConfirm", TREND_DEF.confirm, 1, 30)),
-      trendShortCut: numOf("trendShortCut", TREND_DEF.cut, 0, 100),
-      trendDeepDD: numOf("trendDeepDD", TREND_DEF.deep, 0, 95),
-      trendBlockAdd: !($("trendBlockAdd") && !$("trendBlockAdd").checked),
-      trendReenter: !($("trendReenter") && !$("trendReenter").checked),
-    };
-  }
-  function trendOpts() {
-    if (!trendOn()) return { trendOn: false };
-    return Object.assign({ trendOn: true }, trendParams());
-  }
-  // 混合保护策略：恒开趋势过滤 + 深跌交还（阈值填 0 时回落到默认值，保证这条线始终是「混合」而非纯趋势过滤）
-  function hybridOpts() {
-    const p = trendParams();
-    if (!(p.trendDeepDD > 0)) p.trendDeepDD = TREND_DEF.deep;
-    p.trendOn = true;
-    return p;
   }
 
   // ---- 下拉式日期选择器：年/月/日三段下拉 <-> 隐藏 input(YYYY-MM-DD) 双向同步 ----
@@ -798,8 +768,7 @@
   // 固定一个初始杠杆端占比 w(%)，在所有样本上回测并聚合统计
   // monthlyPct > 0 时样本内也按月注入，倍数口径改为「终值 / 该样本累计投入」，
   // 否则定投样本的倍数会被陆续投入的新钱稀释，无法横向比较。
-  // tOpts 不传时沿用界面上的趋势设置；「按持有年限的建议」会显式传 关闭/混合保护 两套。
-  function evalWeight(src, dd, rb, samples, w, total, monthlyPct, tOpts) {
+  function evalWeight(src, dd, rb, samples, w, total, monthlyPct) {
     const capB = total * w / 100, capA = total - capB;
     const mults = [], dds = [];
     let wins = 0, used = 0;
@@ -811,7 +780,6 @@
           drawdowns: dd, rebounds: rb, startDate: s.start, endDate: s.end,
           monthlyPct: monthlyPct || 0,
           holdDays: holdDaysNow(), holdRatio: HOLD_RATIO,
-          ...(tOpts || trendOpts()),
         });
       } catch (e) { continue; }
       const m = (monthlyPct > 0)
@@ -1124,7 +1092,6 @@
           drawdowns: dd, rebounds: rb,
           startDate: s.st.date, endDate: s.endDate,
           monthlyPct: 0, holdDays: holdDaysNow(), holdRatio: HOLD_RATIO,
-          ...trendOpts(),
         });
       } catch (e) { continue; }
       const ha = r.equityHoldA[r.equityHoldA.length - 1] / UNIT;
@@ -1419,35 +1386,21 @@
     return ws.length ? ws : [0];
   }
 
-  // 每个持有年限各算一遍：先在「不开保护」下按最差情形挑初始占比，
-  // 再把同一占比叠上混合保护跑一次，看保护是赚了还是亏了。
+  // 每个持有年限各算一遍：按最差情形挑初始杠杆端占比。
   function horizonAdvice(src, st, tl, dd, rb, total, monthlyPct, cap) {
-    const off = { trendOn: false }, hyb = hybridOpts();
     const ws = horizonWeights(cap);
     return HZ_LIST.map((days) => {
       const samples = thinSamples(pickSamples(tl, st, days), HZ_MAX_SAMPLES);
       if (samples.length < HZ_MIN_SAMPLES) return { days, n: samples.length };
       const rows = [];
       ws.forEach((w) => {
-        const r = evalWeight(src, dd, rb, samples, w, total, monthlyPct, off);
+        const r = evalWeight(src, dd, rb, samples, w, total, monthlyPct);
         if (r) rows.push(r);
       });
       const rec = pickHz(rows);
       if (!rec) return { days, n: samples.length };
-      const prot = evalWeight(src, dd, rb, samples, rec.w, total, monthlyPct, hyb);
-      return { days, n: samples.length, rec, prot };
+      return { days, n: samples.length, rec };
     });
-  }
-
-  // 保护开不开的判定：收益几乎不掉就开；掉得不多但回撤削得明显算「可选」；否则宁可降占比。
-  function hzVerdict(r) {
-    if (!r.rec || !r.prot || !(r.rec.medMult > 0)) return "adv.hz.v.na";
-    if (!r.rec.w) return "adv.hz.v.noLev";  // 建议占比为 0 时没有杠杆端，趋势保护无从谈起
-    const gain = r.prot.medMult / r.rec.medMult;
-    const cut = r.rec.medDD - r.prot.medDD;
-    if (gain >= 0.98) return "adv.hz.v.on";
-    if (gain >= 0.85 && cut >= 8) return "adv.hz.v.opt";
-    return "adv.hz.v.off";
   }
 
   function renderAdviceHorizon(src, list, cap) {
@@ -1457,22 +1410,18 @@
       + `<th>${T("adv.hz.th.hold")}</th><th>${T("adv.hz.th.w")}</th>`
       + `<th>${T("adv.hz.th.med")}</th><th>${T("adv.hz.th.worst")}</th>`
       + `<th>${T("adv.hz.th.dd")}</th>`
-      + `<th>${T("adv.hz.th.prot")}</th><th>${T("adv.hz.th.verdict")}</th>`
       + `<th>${T("adv.tbl.th.n")}</th>`
       + "</tr></thead><tbody>";
     list.forEach((r) => {
       const label = T("adv.hz.year", { y: Math.round(r.days / 252) });
       if (!r.rec) {
         h += `<tr style="opacity:.55"><td>${label}</td>`
-          + `<td colspan="6">${T("adv.hz.few")}</td><td>${r.n}</td></tr>`;
+          + `<td colspan="4">${T("adv.hz.few")}</td><td>${r.n}</td></tr>`;
         return;
       }
-      const prot = r.prot
-        ? `${r.prot.medMult.toFixed(2)}× / ${r.prot.medDD.toFixed(1)}%` : "—";
       h += `<tr><td>${label}</td><td><b>${r.rec.w}%</b></td>`
         + `<td>${r.rec.medMult.toFixed(2)}×</td><td>${r.rec.worstMult.toFixed(2)}×</td>`
-        + `<td>${r.rec.medDD.toFixed(1)}%</td>`
-        + `<td>${prot}</td><td>${T(hzVerdict(r))}</td><td>${r.n}</td></tr>`;
+        + `<td>${r.rec.medDD.toFixed(1)}%</td><td>${r.n}</td></tr>`;
     });
     return h + "</tbody></table></div>"
       + `<div class="note" style="margin-top:6px">${T("adv.hz.tail")}</div>`;
@@ -1618,7 +1567,7 @@
       holdDays: holdDaysNow(), holdRatio: HOLD_RATIO,
     };
     try {
-      res = BT.runBacktest(Object.assign({}, baseOpts, trendOpts()));
+      res = BT.runBacktest(Object.assign({}, baseOpts));
     } catch (e) {
       alert(T("run.failed", { e: e.message }));
       return;
@@ -1628,7 +1577,6 @@
     renderMetrics(res);
     renderChart(res, src);
     renderTrades(res, src);
-    renderHybridDetail(res, src);
     renderCompare(capA, capB);
     // 页面最底端的进场建议：用同一套补仓/减仓参数，只搜索初始配比
     renderEntryAdvice(src, dd, rb, capA + capB, monthlyPct);
@@ -1694,31 +1642,11 @@
     return on;
   }
 
-  // 「混合保护策略」对照曲线/详情：在当前全部参数不变的前提下，额外跑一次「趋势过滤 + 深跌交还」
-  // 的回测，把它的净值画到同一张图上，并在高级模式的详情卡里展示机制与逐笔成交。
-  // 只在需要时才计算，完整结果缓存到 res 上（undefined=未算过，null=算不出）。
-  function ensureHybrid() {
-    if (!lastResult || !lastResult.baseOpts) return;
-    const res = lastResult.res;
-    if (res.equityHybrid !== undefined) return;
-    res.equityHybrid = null;
-    res.hybridRes = null;
-    try {
-      const r = BT.runBacktest(Object.assign({}, lastResult.baseOpts, hybridOpts()));
-      if (r.equityStrategy && r.equityStrategy.length === res.equityDates.length) {
-        res.equityHybrid = r.equityStrategy;
-        res.hybridRes = r;
-      }
-    } catch (e) { res.equityHybrid = null; res.hybridRes = null; }
-  }
-
   function renderChart(res, src) {
     const on = activeCurves();
-    if (on.hybrid) ensureHybrid();
     const series = [];
     const defs = [
       { k: "strategy", name: T("curve.strategy"), data: res.equityStrategy, color: "#f85149" },
-      { k: "hybrid", name: T("curve.hybrid"), data: res.equityHybrid, color: "#2dd4bf" },
       { k: "hold5050", name: T("curve.hold5050"), data: res.equity5050, color: "#8b949e" },
       { k: "holdA", name: T("curve.holdOnly", { k: src.na }), data: res.equityHoldA, color: "#1f6feb" },
       { k: "holdB", name: T("curve.holdOnly", { k: src.nb }), data: res.equityHoldB, color: "#d29922" },
@@ -1772,8 +1700,6 @@
     // 成 0），ECharts 会自动断开该段。
     [
       ["csi300", "curve.csi300", "equityCSI300", "#3fb950"],
-      // 纯 200 日均线轮动对照（仅高级模式开启趋势过滤时有值，否则为 null 自动跳过）
-      ["trendRotate", "curve.trendRotate", "equityTrendRotate", "#db6d28"],
     ].forEach(([k, i18nKey, field, color]) => {
       const arr = res[field];
       if (!on[k] || !arr || arr.length !== res.equityDates.length) return;
@@ -1891,62 +1817,6 @@
     $("tradeCount").textContent = T("trade.count", { n: res.trades.length });
   }
 
-  // ---- 混合保护策略详情（高级模式专属）----
-  // 用同一套资金/档位/日期区间，额外跑一遍「趋势过滤 + 深跌交还」，展示：
-  // 运行状态（趋势参数、深跌模式进出次数与天数）、与动态策略的指标对照、以及逐笔成交。
-  function metricsOf(res, equity) {
-    const hasFlow = !!(res.flows && res.totalInvested && res.monthlyCash > 0);
-    return hasFlow
-      ? BT.calcFlowMetrics(res.equityDates, equity, res.flows)
-      : BT.calcMetrics(res.equityDates, equity);
-  }
-
-  function renderHybridDetail(res, src) {
-    if (!$("hybridCard")) return;
-    if (!proOn()) {           // 非高级模式：不计算也不留旧内容
-      $("hybridTradeBody").innerHTML = "";
-      $("hybridCmpBody").innerHTML = "";
-      $("hybridState").textContent = "";
-      $("hybridSub").textContent = "";
-      $("hybridCount").textContent = "";
-      return;
-    }
-    ensureHybrid();
-    const h = res.hybridRes;
-    $("hybridSub").textContent = T("hyb.sub", { s: res.startDate, e: res.endDate });
-    if (!h) {
-      $("hybridState").textContent = T("hyb.fail");
-      $("hybridCmpBody").innerHTML = "";
-      $("hybridTradeBody").innerHTML = "";
-      $("hybridCount").textContent = "";
-      return;
-    }
-    const p = hybridOpts();
-    $("hybridState").textContent =
-      T("hyb.state.param", {
-        L: p.trendLong, S: p.trendShort, buf: p.trendBuf,
-        cfm: p.trendConfirm, cut: p.trendShortCut, deep: p.trendDeepDD,
-      }) + " " +
-      T("hyb.state.deep", { n: h.trendDeepEnters || 0, d: h.trendDeepDays || 0 });
-
-    const rows = [
-      { name: T("hyb.cmp.dyn"), m: metricsOf(res, res.equityStrategy), n: res.trades.length },
-      { name: T("hyb.cmp.hyb"), m: metricsOf(res, res.equityHybrid), n: h.trades.length },
-    ];
-    $("hybridCmpBody").innerHTML = rows.map((r) => {
-      if (!r.m) return "";
-      const cagr = r.m.cagr != null ? r.m.cagr : r.m.twrCagr;
-      return `<tr><td>${r.name}</td><td>${fmtMoney(r.m.finalTotal)}</td>
-              <td class="${cagr >= 0 ? "pos" : "neg"}">${fmtPct(cagr)}</td>
-              <td class="neg">${fmtPct(r.m.maxDD)}</td>
-              <td>${r.m.sharpe.toFixed(2)}</td><td>${r.n}</td></tr>`;
-    }).join("");
-
-    setTradeHead(["hThPriceA", "hThPriceB", "hThValA", "hThValB"], src);
-    const trows = tradeRowsHTML(h);
-    $("hybridTradeBody").innerHTML = trows.join("") || `<tr><td colspan="8">${T("hyb.none")}</td></tr>`;
-    $("hybridCount").textContent = T("trade.count", { n: h.trades.length });
-  }
 
   // ---- 组合横向对比（可勾选，各组共用动态统一起点） ----
   const CMP_GROUPS = [
@@ -2008,9 +1878,8 @@
         res = BT.runBacktest({
           keyA: g.a, keyB: g.b, capA, capB, drawdowns: dd, rebounds: rb,
           startDate, endDate: uEnd, monthlyPct,
-          // 横向对比与主回测用同一口径：开了时间兜底/趋势过滤，各组都带着跑
+          // 横向对比与主回测用同一口径：开了时间兜底，各组都带着跑
           holdDays: holdDaysNow(), holdRatio: HOLD_RATIO,
-          ...trendOpts(),
         });
       } catch (e) {
         return `<tr><td>${g.label}</td><td colspan="8" class="neg">${e.message}</td></tr>`;
@@ -2217,18 +2086,6 @@
     if ($("holdDays")) {
       $("holdDays").addEventListener("change", () => { if ($("holdOn") && $("holdOn").checked) run(); });
     }
-    // 趋势过滤（高级模式）：开关切换展开参数行并重跑；参数改动仅在开启时重跑
-    if ($("trendOn")) {
-      $("trendOn").addEventListener("change", () => {
-        const w = $("trendWrap");
-        if (w) w.classList.toggle("on", $("trendOn").checked);
-        run();
-      });
-    }
-    ["trendLong", "trendShort", "trendBuf", "trendConfirm", "trendShortCut",
-     "trendDeepDD", "trendBlockAdd", "trendReenter"].forEach((id) => {
-      if ($(id)) $(id).addEventListener("change", () => { if (trendOn()) run(); });
-    });
     document.querySelectorAll("#curveToggle span").forEach((s) => {
       s.addEventListener("click", () => {
         s.classList.toggle("on");
