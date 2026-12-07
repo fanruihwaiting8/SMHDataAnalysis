@@ -724,13 +724,6 @@
   const SIM_RMSE_SCALE = 0.12;                    // 路径偏离度 -> 相似度的衰减尺度(对数收益)
   const SIM_FWD = [126, 252];                     // 相似日之后观察的区间(半年/一年)
 
-  // 「按持有年限的建议」(高级模式专属)：同一个进场点，打算拿 1 年和打算拿 10 年，
-  // 最优打法并不一样——短期怕的是中途腰斩，长期怕的是保护成本年复一年地吃掉复利。
-  const HZ_LIST = [252, 756, 1260, 2520];  // 1/3/5/10 年
-  const HZ_W_STEP = 20;                    // 占比搜索步长(%)：比主表粗，控制计算量
-  const HZ_MAX_SAMPLES = 12;               // 每个年限的样本上限
-  const HZ_MIN_SAMPLES = 3;                // 少于此数不给结论
-  const HZ_TIE_TOL = 0.05;                 // 最差情形终值几乎并列时的容差
 
   function median(arr) {
     const a = arr.slice().sort((x, y) => x - y), n = a.length;
@@ -897,128 +890,6 @@
     return stale ? addBlk + cutBlk : cutBlk + addBlk;
   }
 
-  // ---- 价格行动路线图（高级模式专属）----
-  // 把「向上减仓档 / 向下补仓档 / 创新高 / 新底部确认线」全部折算成 SMH 的绝对价位，
-  // 合并到同一条价格轴上，按价格从高到低排成一张表：到了哪个价，就做哪一笔，做完两端各剩多少。
-  // 口径：上行各行是「从现在起一路涨上去」的累进，下行各行是「从现在起一路跌下去」的累进，
-  // 两个方向各自独立推演，不能跨方向连着读（真实行情来回走时以实际触发为准）。
-  function roadmapRows(src, st, dd, rb, capA, capB) {
-    const rows = [];
-    // 上行：未触发的减仓档。只有本轮底部有效（非 troughStale）时才有确定价位。
-    if (!st.troughStale) {
-      const fired = new Set(st.rbFired);
-      let base = capA, lev = capB;
-      RB.filter((lv) => (rb[lv] || 0) > 0 && !fired.has(lv)).forEach((lv) => {
-        const amt = lev * rb[lv] / 100;
-        lev -= amt; base += amt;
-        rows.push({
-          price: st.rbTriggerPrices[lv], kind: "cut",
-          cond: T("adv.map.cond.cut", { lv: lv, trough: fmtPrice(st.activeTrough) }),
-          act: T("adv.map.act.cut", { amt: fmtMoney(amt), nb: src.nb, na: src.na, p: rb[lv] }),
-          a: base, b: lev,
-        });
-      });
-    }
-    // 里程碑：创新高 —— 补仓档全部清零，下一轮从 -5% 重新计
-    if (st.latestPrice < st.peak) {
-      rows.push({
-        price: st.peak, kind: "mile",
-        cond: T("adv.map.cond.peak", { pd: st.peakDate }),
-        act: T("adv.map.act.peak", { na: src.na }), a: null, b: null,
-      });
-    }
-    // 下行：未触发的补仓档
-    const ddFired = new Set(st.ddFired);
-    let base2 = capA, lev2 = capB;
-    DD.filter((lv) => (dd[lv] || 0) > 0 && !ddFired.has(lv)).forEach((lv) => {
-      const amt = base2 * dd[lv] / 100;
-      base2 -= amt; lev2 += amt;
-      rows.push({
-        price: st.ddTriggerPrices[lv], kind: "add",
-        cond: T("adv.map.cond.add", { lv: lv, peak: fmtPrice(st.peak) }),
-        act: T("adv.map.act.add", { amt: fmtMoney(amt), nb: src.nb, na: src.na, p: dd[lv] }),
-        a: base2, b: lev2,
-      });
-    });
-    // 里程碑：新底部确认线（底部属上一轮时，跌破它减仓才重新计时）
-    if (st.troughStale) {
-      const need = st.peak * (1 - BT.TROUGH_TRIGGER_PCT / 100);
-      // -25% 补仓档与确认线同价时不单列一行，直接把说明挂到那一行上，避免重复
-      const same = rows.find((r) => r.kind === "add" && Math.abs(r.price - need) < need * 1e-6);
-      if (same) {
-        same.act += "<br/><span class=\"note\">" + T("adv.map.act.bottom") + "</span>";
-      } else {
-        rows.push({
-          price: need, kind: "mile",
-          cond: T("adv.map.cond.bottom", { trig: BT.TROUGH_TRIGGER_PCT.toFixed(0) }),
-          act: T("adv.map.act.bottom"), a: null, b: null,
-        });
-      }
-    }
-    rows.sort((x, y) => y.price - x.price);
-    return rows;
-  }
-
-  // 见底反弹卖点推演：真正的减仓价要等新底部落下来才知道，
-  // 这里把「万一在某个价位见底」逐个假设一遍，直接给出对应的减仓价位。
-  function roadmapBottomTable(src, st, dd, rb) {
-    const lvs = RB.filter((lv) => (rb[lv] || 0) > 0);
-    if (!lvs.length) return "";
-    const need = st.peak * (1 - BT.TROUGH_TRIGGER_PCT / 100);
-    const ddFired = new Set(st.ddFired);
-    const cands = [{ p: st.latestPrice, tag: T("adv.map.bt.now") }];
-    DD.filter((lv) => (dd[lv] || 0) > 0 && !ddFired.has(lv)).forEach((lv) => {
-      cands.push({ p: st.ddTriggerPrices[lv], tag: T("adv.map.bt.lv", { lv: lv }) });
-    });
-    let h = `<div class="adv-sec">${T("adv.map.bt.sec", { na: src.na, nb: src.nb })}</div>`
-      + `<div class="note" style="margin-bottom:8px">`
-      + T("adv.map.bt.note", { trig: BT.TROUGH_TRIGGER_PCT.toFixed(0), need: fmtPrice(need), na: src.na })
-      + "</div>"
-      + '<div class="tbl-wrap"><table class="cmp-tbl"><thead><tr>'
-      + `<th>${T("adv.map.bt.th.bottom")}</th>`
-      + lvs.map((lv) => `<th>+${lv}%</th>`).join("")
-      + "</tr></thead><tbody>";
-    cands.forEach((c) => {
-      const ok = c.p <= need + 1e-9;   // 该价位本身是否已满足「自峰值回撤≥25%」
-      h += `<tr${ok ? "" : ' style="opacity:.55"'}><td><b>${fmtPrice(c.p)}</b> `
-        + `<span class="note">${c.tag}${ok ? "" : T("adv.map.bt.invalid")}</span></td>`
-        + lvs.map((lv) => `<td>${fmtPrice(c.p * (1 + lv / 100))}</td>`).join("")
-        + "</tr>";
-    });
-    return h + "</tbody></table></div>";
-  }
-
-  function renderPriceRoadmap(src, st, dd, rb, capA, capB) {
-    const rows = roadmapRows(src, st, dd, rb, capA, capB);
-    let h = `<div class="adv-sec">${T("adv.map.sec", { na: src.na })}</div>`
-      + `<div class="note" style="margin-bottom:8px">`
-      + T("adv.map.note", { na: src.na, px: fmtPrice(st.latestPrice), d: st.latestDate })
-      + "</div>"
-      + '<div class="tbl-wrap"><table class="cmp-tbl"><thead><tr>'
-      + `<th>${T("adv.map.th.price", { na: src.na })}</th><th>${T("adv.map.th.gap")}</th>`
-      + `<th>${T("adv.map.th.cond")}</th><th>${T("adv.map.th.act")}</th>`
-      + `<th>${T("adv.map.th.after", { na: src.na, nb: src.nb })}</th>`
-      + "</tr></thead><tbody>";
-    let nowDone = false;
-    const nowRow = `<tr style="background:rgba(96,165,250,.14);font-weight:700">`
-      + `<td>${fmtPrice(st.latestPrice)}</td><td>${T("adv.map.nowGap")}</td>`
-      + `<td>${T("adv.map.nowCond", { d: st.latestDate, phase: st.phaseLabel })}</td>`
-      + `<td>${T("adv.map.nowAct")}</td>`
-      + `<td>${fmtMoney(capA)} / ${fmtMoney(capB)}</td></tr>`;
-    rows.forEach((r) => {
-      if (!nowDone && r.price < st.latestPrice) { h += nowRow; nowDone = true; }
-      const gap = ((r.price - st.latestPrice) / st.latestPrice) * 100;
-      const after = (r.a === null) ? "—" : `${fmtMoney(r.a)} / ${fmtMoney(r.b)}`;
-      h += `<tr${r.kind === "mile" ? ' style="opacity:.75"' : ""}>`
-        + `<td><b>${fmtPrice(r.price)}</b></td>`
-        + `<td>${(gap >= 0 ? "+" : "") + gap.toFixed(1)}%</td>`
-        + `<td>${r.cond}</td><td>${r.act}</td><td>${after}</td></tr>`;
-    });
-    if (!nowDone) h += nowRow;
-    h += "</tbody></table></div>";
-    h += `<div class="note" style="margin-top:6px">${T("adv.map.tail", { na: src.na })}</div>`;
-    return h + roadmapBottomTable(src, st, dd, rb);
-  }
 
   // ---- 回到前高推演（只在深度回撤时出现）----
   // 深度回撤里真正想知道的是「要涨多少才回本、那时候这笔钱变多少」。
@@ -1361,71 +1232,6 @@
     return tie.slice().sort((x, y) => x.medDD - y.medDD)[0] || top;
   }
 
-  // 年限表专用选优：按「样本里最差那一次的终值」挑。
-  // 中位数口径在任何年限都会把占比顶到阶梯上限（杠杆端中位收益单调更高），分不出年限差异；
-  // 改看最差情形后，短持有期的尾部风险会自动把占比压下来，长持有期复利占优才允许满配。
-  function pickHz(list) {
-    if (!list.length) return null;
-    const top = list.slice().sort((x, y) => y.worstMult - x.worstMult)[0];
-    const tie = list.filter((r) => r.worstMult >= top.worstMult * (1 - HZ_TIE_TOL));
-    return tie.slice().sort((x, y) => x.medDD - y.medDD)[0] || top;
-  }
-
-  function thinSamples(list, max) {
-    if (list.length <= max) return list;
-    const out = [], step = (list.length - 1) / (max - 1);
-    for (let k = 0; k < max; k++) out.push(list[Math.round(k * step)]);
-    return out;
-  }
-
-  // 占比候选：粗网格 + 一定带上阶梯上限本身（上限不是 20 的整数倍时也不会漏）
-  function horizonWeights(cap) {
-    const ws = [];
-    for (let w = 0; w <= 100; w += HZ_W_STEP) if (w <= cap) ws.push(w);
-    if (cap > 0 && ws[ws.length - 1] !== cap) ws.push(Math.round(cap));
-    return ws.length ? ws : [0];
-  }
-
-  // 每个持有年限各算一遍：按最差情形挑初始杠杆端占比。
-  function horizonAdvice(src, st, tl, dd, rb, total, monthlyPct, cap) {
-    const ws = horizonWeights(cap);
-    return HZ_LIST.map((days) => {
-      const samples = thinSamples(pickSamples(tl, st, days), HZ_MAX_SAMPLES);
-      if (samples.length < HZ_MIN_SAMPLES) return { days, n: samples.length };
-      const rows = [];
-      ws.forEach((w) => {
-        const r = evalWeight(src, dd, rb, samples, w, total, monthlyPct);
-        if (r) rows.push(r);
-      });
-      const rec = pickHz(rows);
-      if (!rec) return { days, n: samples.length };
-      return { days, n: samples.length, rec };
-    });
-  }
-
-  function renderAdviceHorizon(src, list, cap) {
-    let h = `<div class="adv-sec">${T("adv.hz.sec")}</div>`
-      + `<div class="note" style="margin-bottom:8px">${T("adv.hz.note", { cap: cap, nb: src.nb })}</div>`
-      + '<div class="tbl-wrap"><table class="cmp-tbl"><thead><tr>'
-      + `<th>${T("adv.hz.th.hold")}</th><th>${T("adv.hz.th.w")}</th>`
-      + `<th>${T("adv.hz.th.med")}</th><th>${T("adv.hz.th.worst")}</th>`
-      + `<th>${T("adv.hz.th.dd")}</th>`
-      + `<th>${T("adv.tbl.th.n")}</th>`
-      + "</tr></thead><tbody>";
-    list.forEach((r) => {
-      const label = T("adv.hz.year", { y: Math.round(r.days / 252) });
-      if (!r.rec) {
-        h += `<tr style="opacity:.55"><td>${label}</td>`
-          + `<td colspan="4">${T("adv.hz.few")}</td><td>${r.n}</td></tr>`;
-        return;
-      }
-      h += `<tr><td>${label}</td><td><b>${r.rec.w}%</b></td>`
-        + `<td>${r.rec.medMult.toFixed(2)}×</td><td>${r.rec.worstMult.toFixed(2)}×</td>`
-        + `<td>${r.rec.medDD.toFixed(1)}%</td><td>${r.n}</td></tr>`;
-    });
-    return h + "</tbody></table></div>"
-      + `<div class="note" style="margin-top:6px">${T("adv.hz.tail")}</div>`;
-  }
 
   // 组装「进场建议」卡片内容
   function buildAdvice(src, dd, rb, total, monthlyPct) {
@@ -1484,8 +1290,7 @@
         + "</div>";
       html += renderAdviceSimilar(src, similarAnalysis(src.a, SIM_WIN, SIM_TOP));
       html += renderAdviceActions(src, st, dd, rb, total, 0);
-      html += renderBackToPeak(src, st, dd, rb, total);
-      if (proOn()) html += renderPriceRoadmap(src, st, dd, rb, total, 0);
+
       body.innerHTML = html;
       return;
     }
@@ -1519,17 +1324,11 @@
     html += renderAdvicePlans(src, recommended, total, holdDays, capNote);
     html += renderAdviceSimilar(src, similarAnalysis(src.a, SIM_WIN, SIM_TOP));
     html += renderAdviceTable(rows, recommended, cap);
-    // 高级模式：同一进场点按持有年限再分一次建议（计算量较大，普通模式不跑）
-    if (proOn()) {
-      html += renderAdviceHorizon(
-        src, horizonAdvice(src, st, tl, dd, rb, total, monthlyPct, cap), cap);
-    }
+
     const recW = recommended.w;
     const recA = total * (100 - recW) / 100, recB = total * recW / 100;
     html += renderAdviceActions(src, st, dd, rb, recA, recB);
-    html += renderBackToPeak(src, st, dd, rb, total);
-    // 高级模式：再把上下两个方向合成一条 SMH 价格轴的行动路线图
-    if (proOn()) html += renderPriceRoadmap(src, st, dd, rb, recA, recB);
+
     body.innerHTML = html;
   }
 
@@ -1634,10 +1433,8 @@
   // ---- 净值曲线 ----
   function activeCurves() {
     const on = {};
-    // pro-only 曲线（混合保护、均线轮动）在非高级模式下即使带 .on 也不参与计算与绘制
     document.querySelectorAll("#curveToggle span").forEach((s) => {
-      const vis = !s.classList.contains("pro-only") || proOn();
-      on[s.dataset.k] = vis && s.classList.contains("on");
+      on[s.dataset.k] = s.classList.contains("on");
     });
     return on;
   }
@@ -1828,7 +1625,7 @@
   function checkedCmpGroups() {
     const on = {};
     document.querySelectorAll("#cmpToggle span").forEach((s) => on[s.dataset.k] = s.classList.contains("on"));
-    return CMP_GROUPS.filter((g) => on[g.key] && (!g.pro || proOn()));
+    return CMP_GROUPS.filter((g) => on[g.key]);
   }
 
   // 勾选组合共用的统一起点 = 所涉及全部标的中"最晚的起始日"（它们共同都有数据的最早一天）。
@@ -1908,417 +1705,10 @@
     $("cmpBody").innerHTML = rows.join("");
   }
 
-  // ---- 高级模式（密码解锁，解锁后出现实验性数据源组合） ----
-  // 说明：这是纯前端的「入口遮挡」，不是安全边界 —— 页面所有代码和数据都在
-  // 浏览器里，懂行的人翻源码一样能看到。目的只是别让一般使用者误用实验性组合。
-  const PRO_LS_ON = "smh_pro_on";
-  const PRO_LS_PW = "smh_pro_pw_hash";
-  const PRO_DEFAULT_HASH = "ece802a4-bf499064-13";   // 默认密码 618618@jd.com
-  let _proOn = false;
-  // 被 CSS 隐藏的 <option> 在 Safari 里依旧可选，所以直接把节点摘下来保管
-  let _proOpts = [];
 
-  function hashPw(s) {
-    let h = 0x811c9dc5;                 // FNV-1a 32bit
-    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
-    let g = 5381;                       // djb2（混第二轮，降低碰撞）
-    for (let j = 0; j < s.length; j++) g = ((g * 33) ^ s.charCodeAt(j)) >>> 0;
-    return (h >>> 0).toString(16) + "-" + (g >>> 0).toString(16) + "-" + s.length;
-  }
-  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 忽略 */ } }
-  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { /* 忽略 */ } }
-  function proHash() { return lsGet(PRO_LS_PW) || PRO_DEFAULT_HASH; }
-  function proOn() { return _proOn; }
-
-  function proMsg(key, cls) {
-    const el = $("proMsg");
-    if (!el) return;
-    el.textContent = key ? T(key) : "";
-    el.className = "pp-msg" + (cls ? " " + cls : "");
-  }
-
-  // 按当前解锁状态同步 UI：body class、按钮文案、<option> 的摘挂
-  function applyProUI() {
-    document.body.classList.toggle("pro", _proOn);
-    const btn = $("proBtn");
-    if (btn) {
-      btn.textContent = T(_proOn ? "pro.btn.on" : "pro.btn");
-      btn.classList.toggle("on", _proOn);
-    }
-    const sel = $("source");
-    if (sel) {
-      if (_proOn) {
-        // 还原之前摘下的高级选项（按原始顺序追加到末尾）
-        _proOpts.forEach((o) => { if (!o.parentNode) sel.appendChild(o); });
-        _proOpts = [];
-      } else {
-        const kept = [];
-        Array.prototype.slice.call(sel.options).forEach((o) => {
-          if (o.getAttribute("data-pro") === "1") { kept.push(o); sel.removeChild(o); }
-        });
-        if (kept.length) _proOpts = kept;
-        // 当前选中的恰好是被摘掉的高级源时，退回默认组合
-        if (!sel.value || !SOURCES[sel.value]) sel.value = "SMH";
-      }
-    }
-    const lock = $("proLockView"), un = $("proUnlockView");
-    if (lock) lock.style.display = _proOn ? "none" : "";
-    if (un) un.style.display = _proOn ? "" : "none";
-  }
-
-  // 改密码表单默认收起，只有点「修改密码」才展开，避免解锁后迎面就是一张改密码表
-  function proChgShow(show) {
-    const sec = $("proChgSec"), btn = $("proChgBtn");
-    if (sec) sec.style.display = show ? "" : "none";
-    if (btn) btn.style.display = show ? "none" : "";
-    if (show && $("proOld")) $("proOld").focus();
-  }
-
-  function proOpen() {
-    proMsg("");
-    ["proPw", "proOld", "proNew", "proNew2"].forEach((id) => { if ($(id)) $(id).value = ""; });
-    applyProUI();
-    proChgShow(false);
-    if ($("proMask")) $("proMask").classList.add("show");
-    if (!_proOn && $("proPw")) $("proPw").focus();
-  }
-  function proCloseMask() { if ($("proMask")) $("proMask").classList.remove("show"); }
-
-  // 解锁 / 退出后都要刷新：推荐参数、区间提示、横向对比表
-  function proRefresh() {
-    applyProUI();
-    fillRecommend();
-    if (window.__ready) { updateRange(true); run(); }
-  }
-
-  function proUnlockTry() {
-    const v = ($("proPw") && $("proPw").value) || "";
-    if (!v) { proMsg("pro.err.empty", "err"); return; }
-    if (hashPw(v) !== proHash()) { proMsg("pro.err.wrong", "err"); return; }
-    _proOn = true;
-    lsSet(PRO_LS_ON, "1");
-    proRefresh();
-    proMsg("pro.ok.unlock", "ok");
-    // 解锁即收工：扫一眼提示就关掉，状态在右上角按钮上看得见
-    setTimeout(proCloseMask, 700);
-  }
-  function proExit() {
-    _proOn = false;
-    lsDel(PRO_LS_ON);
-    proRefresh();
-    proMsg("pro.exited", "ok");
-    setTimeout(proCloseMask, 700);
-  }
-  function proSavePw() {
-    const o = ($("proOld") && $("proOld").value) || "";
-    const n = ($("proNew") && $("proNew").value) || "";
-    const n2 = ($("proNew2") && $("proNew2").value) || "";
-    if (hashPw(o) !== proHash()) { proMsg("pro.err.wrong", "err"); return; }
-    if (n.length < 6) { proMsg("pro.err.short", "err"); return; }
-    if (n !== n2) { proMsg("pro.err.mismatch", "err"); return; }
-    lsSet(PRO_LS_PW, hashPw(n));
-    ["proOld", "proNew", "proNew2"].forEach((id) => { if ($(id)) $(id).value = ""; });
-    proChgShow(false);
-    proMsg("pro.ok.saved", "ok");
-  }
-  function proResetPw() {
-    lsDel(PRO_LS_PW);
-    ["proOld", "proNew", "proNew2"].forEach((id) => { if ($(id)) $(id).value = ""; });
-    proMsg("pro.ok.reset", "ok");
-  }
-
-  function bindPro() {
-    const on = (id, fn) => { if ($(id)) $(id).addEventListener("click", fn); };
-    on("proBtn", proOpen);
-    on("proUnlock", proUnlockTry);
-    on("proClose1", proCloseMask);
-    on("proClose2", proCloseMask);
-    on("proSave", proSavePw);
-    on("proChgBtn", () => { proMsg(""); proChgShow(true); });
-    on("proReset", proResetPw);
-    on("proExit", proExit);
-    // 右上角的一键退出：不开浮层也能退，退完顺手把浮层状态复位
-    on("proQuit", () => { proExit(); proCloseMask(); });
-    if ($("proMask")) {
-      // 点浮层外的遮罩关闭
-      $("proMask").addEventListener("click", (e) => { if (e.target === $("proMask")) proCloseMask(); });
-    }
-    if ($("proPw")) {
-      $("proPw").addEventListener("keydown", (e) => { if (e.key === "Enter") proUnlockTry(); });
-    }
-  }
-
-  // ---- 账户追踪（高级模式）----
-  // 录入「建仓日期 + 总投入 + 初始杠杆端占比」后，用同一笔钱、同一个起点把四条
-  // 策略各跑一遍到最新交易日：动态激进 / 动态稳健 / 纯持基准端 / 纯持杠杆端。
-  // 账户清单存仓库 web/accounts.json（跨设备可见），密码只存哈希，不是安全边界。
-  const ACCT_PATH = "accounts.json";
-  const ACCT_LS_LAST = "smh_acct_last";
-  let _acctList = [];
-  let _acctSha = "";      // 写回时用于乐观锁
-  let _acctOpened = null; // 当前已解锁的账户
-  let _acctDateSel = null; // 建仓日期：复用主面板的三段下拉（原生 date 控件在部分浏览器点不开）
-
-  // 建仓日期只允许选该组合真实存在行情的交易日；换组合时重填可选日期
-  function acctSyncDates(keep) {
-    if (!_acctDateSel) return;
-    const srcKey = ($("acctFSrc") && $("acctFSrc").value) || "SMH";
-    const src = SOURCES[srcKey] || SOURCES.SMH;
-    const common = BT.commonDates(src.a, src.b);
-    if (!common.length) return;
-    _acctDateSel.setDates(common, common[common.length - 1], keep !== false);
-  }
-
-  function acctEsc(s) {
-    return String(s === undefined || s === null ? "" : s).replace(/[&<>"']/g, (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
-  function acctMsg(key, vars, cls) {
-    const el = $("acctMsg");
-    if (!el) return;
-    el.textContent = key ? T(key, vars || {}) : "";
-    el.className = "pp-msg" + (cls ? " " + cls : "");
-  }
-  function acctFillSel() {
-    const sel = $("acctSel");
-    if (!sel) return;
-    const last = lsGet(ACCT_LS_LAST) || "";
-    sel.innerHTML = _acctList.map((a) =>
-      `<option value="${acctEsc(a.id)}">${acctEsc(a.name)}</option>`).join("");
-    if (last && _acctList.some((a) => a.id === last)) sel.value = last;
-    const sub = $("acctSub");
-    if (sub) sub.textContent = T("acct.sub.count", { n: _acctList.length });
-  }
-  // 读清单优先走静态文件（Pages 上无需令牌），带时间戳绕开缓存
-  function acctLoad(quiet) {
-    if (!quiet) acctMsg("acct.msg.loading");
-    return fetch(ACCT_PATH + "?t=" + Date.now(), { cache: "no-store" })
-      .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-      .then((j) => {
-        _acctList = (j && j.accounts) || [];
-        acctFillSel();
-      acctSyncDates(true);   // 年/月/日文案跟随语言重填
-        if (!quiet) acctMsg(_acctList.length ? "" : "acct.msg.empty");
-      })
-      .catch((e) => {
-        _acctList = [];
-        acctFillSel();
-      acctSyncDates(true);   // 年/月/日文案跟随语言重填
-        acctMsg("acct.msg.loadFail", { e: e.message }, "err");
-      });
-  }
-
-  // 四条策略各跑一遍：起点=建仓日，终点=最新交易日，不加定投、不开时间兜底
-  function acctCompute(acc) {
-    const src = SOURCES[acc.src] || SOURCES.SMH;
-    const total = +acc.total || 0;
-    const levPct = Math.min(100, Math.max(0, +acc.lev || 0));
-    const capB = Math.round(total * levPct / 100);
-    const capA = total - capB;
-    const mk = (rec) => BT.runBacktest({
-      keyA: src.a, keyB: src.b, capA, capB,
-      drawdowns: rec.dd, rebounds: rec.rb,
-      startDate: acc.date, endDate: null, monthlyPct: 0,
-      holdDays: 0, holdRatio: HOLD_RATIO,
-    });
-    const recA = REC_BY_SOURCE[acc.src] || REC_BY_SOURCE.SMH;
-    const recS = REC_SAFE_BY_SOURCE[acc.src] || REC_SAFE_BY_SOURCE.SMH;
-    return { src, total, capA, capB, recA, recS, aggr: mk(recA), safe: mk(recS) };
-  }
-
-  function acctLevels(o) { return [15, 25, 35, 45, 50].map((lv) => o.dd[lv]).join("/"); }
-  function acctRbLevels(o) { return [50, 100, 200].map((lv) => o.rb[lv]).join("/"); }
-
-  function acctRender(acc) {
-    const out = $("acctOut");
-    if (!out) return;
-    let c;
-    try { c = acctCompute(acc); } catch (e) {
-      out.innerHTML = "";
-      acctMsg("acct.msg.calcFail", { e: e.message }, "err");
-      return;
-    }
-    const dates = c.aggr.equityDates;
-    const rows = [
-      { name: T("acct.s.aggr"), eq: c.aggr.equityStrategy },
-      { name: T("acct.s.safe"), eq: c.safe.equityStrategy },
-      { name: T("acct.s.hold", { k: c.src.na }), eq: c.aggr.equityHoldA },
-      { name: T("acct.s.hold", { k: c.src.nb }), eq: c.aggr.equityHoldB },
-    ].map((x) => {
-      const m = BT.calcMetrics(dates, x.eq);
-      const fin = m ? m.finalTotal : x.eq[x.eq.length - 1];
-      return {
-        name: x.name, fin,
-        profit: fin - c.total,
-        ret: c.total > 0 ? fin / c.total - 1 : 0,
-        mdd: m ? m.maxDD : 0,
-      };
-    });
-    const bestFin = rows.reduce((a, b) => Math.max(a, b.fin), -Infinity);
-    const best = rows.filter((r) => r.fin === bestFin)[0];
-
-    const head = T("acct.out.head", {
-      name: acctEsc(acc.name),
-      pair: c.src.na + " / " + c.src.nb,
-      date: acctEsc(acc.date),
-      total: fmtMoney(c.total),
-      lev: acc.lev,
-    });
-    const asof = T("acct.out.asof", { d: dates[dates.length - 1], n: dates.length });
-    const params = T("acct.out.params", {
-      d1: acctLevels(c.recA), r1: acctRbLevels(c.recA),
-      d2: acctLevels(c.recS), r2: acctRbLevels(c.recS),
-    });
-    const body = rows.map((r) => `
-      <tr${r === best ? ' class="best"' : ""}>
-        <td class="name">${r.name}</td>
-        <td>${fmtMoney(r.fin)}</td>
-        <td class="${r.profit >= 0 ? "pos" : "neg"}">${(r.profit >= 0 ? "+" : "") + fmtMoney(r.profit)}</td>
-        <td class="${r.ret >= 0 ? "pos" : "neg"}">${(r.ret >= 0 ? "+" : "") + fmtBigPct(r.ret)}</td>
-        <td class="neg">${fmtPct(r.mdd)}</td>
-      </tr>`).join("");
-    out.innerHTML = `<div class="acct-head">${head}<br/>${asof}<br/>${params}<br/>`
-      + T("acct.out.best", { name: best.name }) + `</div>
-      <table><thead><tr>
-        <th>${T("acct.th.strategy")}</th><th>${T("acct.th.value")}</th>
-        <th>${T("acct.th.profit")}</th><th>${T("acct.th.ret")}</th>
-        <th>${T("acct.th.maxdd")}</th>
-      </tr></thead><tbody>${body}</tbody></table>`;
-  }
-
-  function acctUnlock() {
-    const sel = $("acctSel");
-    const id = sel ? sel.value : "";
-    const acc = _acctList.filter((a) => a.id === id)[0];
-    if (!acc) { acctMsg("acct.msg.pickFirst", {}, "err"); return; }
-    const pw = ($("acctPw") && $("acctPw").value) || "";
-    if (!pw) { acctMsg("acct.msg.needPw", {}, "err"); return; }
-    if (hashPw(pw) !== acc.pw) { acctMsg("acct.msg.wrongPw", {}, "err"); return; }
-    _acctOpened = acc;
-    lsSet(ACCT_LS_LAST, acc.id);
-    if ($("acctPw")) $("acctPw").value = "";
-    acctMsg("acct.msg.unlocked", { name: acc.name }, "ok");
-    acctRender(acc);
-  }
-
-  function acctFormShow(show) {
-    const f = $("acctForm");
-    if (f) f.classList.toggle("show", !!show);
-    if (show) acctSyncDates(true);
-    if (show && $("acctFName")) $("acctFName").focus();
-  }
-
-  // 新建账户：校验 -> 读当前仓库里的 accounts.json -> 追加 -> 写回（Contents API）
-  function acctCreate() {
-    const name = (($("acctFName") && $("acctFName").value) || "").trim();
-    const srcKey = ($("acctFSrc") && $("acctFSrc").value) || "SMH";
-    const date = ($("acctFDate") && $("acctFDate").value) || "";
-    const total = +($("acctFTotal") && $("acctFTotal").value) || 0;
-    const lev = +($("acctFLev") && $("acctFLev").value);
-    const pw = ($("acctFPw") && $("acctFPw").value) || "";
-    if (!name) { acctMsg("acct.msg.needName", {}, "err"); return; }
-    if (_acctList.some((a) => a.name === name)) { acctMsg("acct.msg.dupName", {}, "err"); return; }
-    if (!date) { acctMsg("acct.msg.needDate", {}, "err"); return; }
-    const src = SOURCES[srcKey] || SOURCES.SMH;
-    const common = BT.commonDates(src.a, src.b);
-    const lo = common[0], hi = common[common.length - 1];
-    if (!common.length || date < lo || date > hi) {
-      acctMsg("acct.msg.badDate", { s: lo || "—", e: hi || "—" }, "err"); return;
-    }
-    if (!(total > 0)) { acctMsg("acct.msg.badTotal", {}, "err"); return; }
-    if (!(lev >= 0 && lev <= 100)) { acctMsg("acct.msg.badLev", {}, "err"); return; }
-    if (pw.length < 4) { acctMsg("acct.msg.badPw", {}, "err"); return; }
-
-    const GH = window.GH;
-    if (!GH) { acctMsg("acct.msg.needToken", {}, "err"); return; }
-    const token = GH.token();
-    if (!token) { acctMsg("acct.msg.needToken", {}, "err"); return; }
-
-    const acc = {
-      id: "a" + Date.now().toString(36),
-      name, src: srcKey, date, total, lev,
-      pw: hashPw(pw), created: new Date().toISOString().slice(0, 10),
-    };
-    acctMsg("acct.msg.saving");
-    GH.readFile("web/" + ACCT_PATH, token).then((cur) => {
-      let list = [];
-      if (cur && cur.text) {
-        try { list = (JSON.parse(cur.text).accounts) || []; } catch (e) { list = []; }
-      }
-      _acctSha = cur ? cur.sha : "";
-      if (list.some((a) => a.name === name)) throw new Error("__dup__");
-      list.push(acc);
-      const text = JSON.stringify({ updated: new Date().toISOString(), accounts: list }, null, 2) + "\n";
-      return GH.writeFile("web/" + ACCT_PATH, token, text, "chore: add account " + name, _acctSha)
-        .then(() => {
-          _acctList = list;
-          acctFillSel();
-      acctSyncDates(true);   // 年/月/日文案跟随语言重填
-          if ($("acctSel")) $("acctSel").value = acc.id;
-          lsSet(ACCT_LS_LAST, acc.id);
-          ["acctFName", "acctFPw"].forEach((id) => { if ($(id)) $(id).value = ""; });
-          acctFormShow(false);
-          acctMsg("acct.msg.saved", { name: name }, "ok");
-          // 线上文件要等 Pages 重新发布，先用本地这份直接出结果
-          _acctOpened = acc;
-          acctRender(acc);
-        });
-    }).catch((e) => {
-      const m = e && e.message ? e.message : String(e);
-      if (m === "__dup__") { acctMsg("acct.msg.dupName", {}, "err"); return; }
-      if (/\b401\b/.test(m)) {
-        // 令牌无效/过期：清掉本地缓存，让用户能重新输入
-        if (window.GH && window.GH.tokenKey) lsDel(window.GH.tokenKey);
-        acctMsg("acct.msg.badToken", {}, "err");
-        return;
-      }
-      if (/\b(403|404)\b/.test(m)) { acctMsg("acct.msg.noWrite", {}, "err"); return; }
-      acctMsg("acct.msg.saveFail", { e: m }, "err");
-    });
-  }
-
-  function bindAcct() {
-    const on = (id, fn) => { if ($(id)) $(id).addEventListener("click", fn); };
-    if ($("acctDateSel") && $("acctFDate")) {
-      _acctDateSel = DateSel("acctDateSel", "acctFDate", null);
-      acctSyncDates(false);
-    }
-    if ($("acctFSrc")) {
-      $("acctFSrc").addEventListener("change", () => acctSyncDates(true));
-    }
-    on("acctOpen", acctUnlock);
-    on("acctReload", () => { acctLoad(false); });
-    on("acctToken", () => {
-      if (!window.GH || typeof window.GH.token !== "function") return;
-      const key = window.GH.tokenKey;
-      const before = key ? (lsGet(key) || "") : "";
-      window.GH.token(true); // 强制弹出输入框，覆盖已存的旧令牌
-      const after = key ? (lsGet(key) || "") : "";
-      if (!after) { acctMsg("acct.msg.tokenCleared", {}, "warn"); }
-      else if (after !== before) { acctMsg("acct.msg.tokenSet", {}, "ok"); }
-      else { acctMsg(""); }
-    });
-    on("acctNewBtn", () => { acctMsg(""); acctFormShow(true); });
-    on("acctCancel", () => { acctMsg(""); acctFormShow(false); });
-    on("acctCreate", acctCreate);
-    if ($("acctPw")) {
-      $("acctPw").addEventListener("keydown", (e) => { if (e.key === "Enter") acctUnlock(); });
-    }
-    if ($("acctSel")) {
-      // 换账户即关掉上一个账户的结果，必须重新输密码
-      $("acctSel").addEventListener("change", () => {
-        _acctOpened = null;
-        if ($("acctOut")) $("acctOut").innerHTML = "";
-        acctMsg("");
-      });
-    }
-  }
 
   // ---- 事件绑定 ----
   function bind() {
-    bindPro();
-    bindAcct();
     $("run").addEventListener("click", run);
     $("source").addEventListener("change", () => { fillRecommend(); updateRange(true); run(); });
     $("recommend").addEventListener("click", () => { fillRecommend(); run(); });
@@ -2381,10 +1771,6 @@
       });
       updateBands();
       renderRecStyleNote();
-      applyProUI();   // applyStatic 会把 #proBtn 文案刷回「🔒」，这里按状态再修正
-      acctFillSel();
-      acctSyncDates(true);   // 年/月/日文案跟随语言重填
-      if (_acctOpened) acctRender(_acctOpened);
       updateRange();
       if (window.__ready) run();
     });
@@ -2398,12 +1784,9 @@
   // 初始化两个下拉式日期选择器；用户改动任一段即触发重算(与原生 change 行为一致)
   startSel = DateSel("startSel", "startDate", () => { if (window.__ready) run(); });
   endSel = DateSel("endSel", "endDate", () => { if (window.__ready) run(); });
-  // 先恢复高级模式状态，再建输入区（高级模式控制趋势面板的显隐）
-  _proOn = lsGet(PRO_LS_ON) === "1";
-  applyProUI();
   buildInputs();
   updateRange();
   bind();
   window.__ready = true;
   run();
-  acctLoad(true);})();
+})();
